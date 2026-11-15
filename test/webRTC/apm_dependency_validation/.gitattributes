@@ -1,0 +1,8 @@
+# 验证脚本通过 SCP/TFTP 进入 Linux，避免 Windows 检出时变成 CRLF。
+*.sh text eol=lf
+*.ini.in text eol=lf
+*.cpp text eol=lf
+*.ps1 text eol=lf
+*.md text eol=lf
+results/*.log text eol=lf
+results/*.txt text eol=lf

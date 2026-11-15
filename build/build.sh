@@ -16,6 +16,10 @@
 #   ./build.sh audio_multi_encoder_test Release
 #   ./build.sh audio_playback_test Release
 #   ./build.sh audio_decoder_test Release
+#   ./build.sh audio_processing_test Release
+#   ./build.sh audio_processing_replay_test Release
+#   ./build.sh audio_processing_duplex_test Release
+#   ./build.sh audio_playback_timing_test Release OFF
 #   ./build.sh gb28181_device Release
 #   ./build.sh webrtc_peerconnection_test Release
 #   ./build.sh webrtc_ws_server_test Release
@@ -82,4 +86,4 @@ fi
 
 echo -e "${GREEN}=== Build succeeded ===${NC}"
 echo "Artifacts: ${BUILD_DIR}"
-ls -l "${BUILD_DIR}" | grep -E "v4l2_test|mpp_test|mpp_encoder_capacity_test|mpp_encoder_dmabuf_test|mpp_latency_statistics_test|media_frame_source_stats_test|video_pipeline_stats_test|video_frame_rate_plan_test|gateway_pipeline_integration_test|media_capability_test|rtsp_gateway|dual_output_test|audio_capture_test|audio_pipeline_test|audio_multi_encoder_test|audio_playback_test|audio_decoder_test|gb28181_device|webrtc_peerconnection_test|webrtc_ws_server_test|webrtc_audio_receiver_test"
+ls -l "${BUILD_DIR}" | grep -E "v4l2_test|mpp_test|mpp_encoder_capacity_test|mpp_encoder_dmabuf_test|mpp_latency_statistics_test|media_frame_source_stats_test|video_pipeline_stats_test|video_frame_rate_plan_test|gateway_pipeline_integration_test|media_capability_test|rtsp_gateway|dual_output_test|audio_capture_test|audio_pipeline_test|audio_multi_encoder_test|audio_playback_test|audio_decoder_test|audio_processing_test|audio_processing_replay_test|audio_processing_duplex_test|audio_playback_timing_test|gb28181_device|webrtc_peerconnection_test|webrtc_ws_server_test|webrtc_audio_receiver_test"

@@ -10,3 +10,10 @@ endif()
 add_subdirectory(webRTC)
 add_subdirectory(MPP)
 add_subdirectory(capability)
+
+if(BUILD_TARGET STREQUAL "audio_processing_test" OR
+   BUILD_TARGET STREQUAL "audio_processing_duplex_test" OR
+   BUILD_TARGET STREQUAL "audio_playback_timing_test" OR
+   BUILD_TARGET STREQUAL "audio_processing_replay_test" OR BUILD_TARGET STREQUAL "all")
+    add_subdirectory(audioProcessing)
+endif()

@@ -1,0 +1,403 @@
+/** @file audio_processing_test.cpp
+ * @brief 通过纯 C 公共接口验证真实 APM 封装，不访问类的私有实现。
+ */
+#include "audioProcessing.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+
+/** @brief 构造显式、合法的 48 kHz/20 ms 测试配置。 */
+static AudioProcessingConfig test_config(int enabled, int queue_capacity = 8, int timeout_ms = 1000)
+{
+    AudioProcessingConfig config = {};
+    config.pcm.sample_rate = 48000;
+    config.pcm.capture_channels = 1;
+    config.pcm.render_channels = 2;
+    config.pcm.max_samples_per_channel = 960;
+    config.aec.enabled = enabled;
+    config.aec.render_queue_capacity_blocks = queue_capacity;
+    config.aec.reference_timeout_ms = timeout_ms;
+    return config;
+}
+
+/** @brief 关闭 AEC 时，独立输出缓冲必须逐采样保持原 PCM 和元数据。 */
+static bool bypass_preserves_pcm()
+{
+    AudioProcessingConfig config = test_config(0);
+    AudioProcessingHandle *handle = nullptr;
+    std::array<int16_t, 960> original = {};
+    std::array<int16_t, 960> actual = {};
+    AudioProcessingCaptureInput input = {};
+    AudioProcessingPcmOutput output = {};
+    MediaResult result = MEDIA_ERR;
+    size_t index = 0;
+    bool passed = false;
+
+    for (index = 0; index < original.size(); ++index)
+        original[index] = static_cast<int16_t>(static_cast<int>(index) - 480);
+    input.pcm = {original.data(), 960, 48000, 1, 1234567};
+    input.path_delay_ms = 40;
+    output.data = actual.data();
+    output.capacity_samples = actual.size();
+    result = audio_processing_create(&config, &handle);
+    if (result == MEDIA_OK) {
+        result = audio_processing_process_capture(handle, &input, &output);
+        passed = result == MEDIA_OK && actual == original && output.pts_us == 1234567 &&
+                 output.sample_rate == 48000 && output.channels == 1 && output.samples_per_channel == 960 &&
+                 output.mode == AUDIO_PROCESSING_MODE_BYPASS_DISABLED;
+    }
+    audio_processing_destroy(handle);
+    if (!passed)
+        std::fprintf(stderr, "[FAIL] bypass preserves PCM/metadata: result=%d\n", static_cast<int>(result));
+    return passed;
+}
+
+/** @brief 20 ms 双声道参考应拆成两个 10 ms 块，驱动单声道采集处理。 */
+static bool aec_processes_render_blocks()
+{
+    AudioProcessingConfig config = test_config(1);
+    AudioProcessingHandle *handle = nullptr;
+    std::array<int16_t, 1920> render = {};
+    std::array<int16_t, 960> capture = {};
+    std::array<int16_t, 960> actual = {};
+    AudioProcessingPcmInput reference = {render.data(), 960, 48000, 2, 20000};
+    AudioProcessingCaptureInput input = {{capture.data(), 960, 48000, 1, 80000}, 40};
+    AudioProcessingPcmOutput output = {};
+    AudioProcessingStats stats = {};
+    MediaResult result = MEDIA_ERR;
+    bool passed = false;
+
+    output.data = actual.data();
+    output.capacity_samples = actual.size();
+    result = audio_processing_create(&config, &handle);
+    if (result == MEDIA_OK)
+        result = audio_processing_submit_render(handle, &reference);
+    if (result == MEDIA_OK)
+        result = audio_processing_process_capture(handle, &input, &output);
+    /* 新参考块暂时未到不应立即旁路，也不能重复统计此前已经处理过的参考。 */
+    input.pcm.pts_us = 100000;
+    if (result == MEDIA_OK)
+        result = audio_processing_process_capture(handle, &input, &output);
+    if (result == MEDIA_OK)
+        result = audio_processing_get_stats(handle, &stats);
+    passed = result == MEDIA_OK && output.mode == AUDIO_PROCESSING_MODE_AEC &&
+             output.pts_us == 100000 && output.samples_per_channel == 960 &&
+             stats.capture_frames == 2 && stats.aec_frames == 2 &&
+             stats.render_blocks_processed == 2 && stats.render_queued_blocks == 0;
+    audio_processing_destroy(handle);
+    if (!passed)
+        std::fprintf(stderr, "[FAIL] AEC render/capture: result=%d\n", static_cast<int>(result));
+    return passed;
+}
+
+/** @brief 测试夹具只管理公共句柄与调用方缓冲，不窥探模块内部。 */
+struct TestStream {
+    AudioProcessingHandle *handle = nullptr; /* 每个测试独占实例，析构时释放。 */
+    std::array<int16_t, 1920> render = {};    /* 48 kHz 双声道 20 ms 上限。 */
+    std::array<int16_t, 1920> capture = {};   /* 可用于单声道或双声道。 */
+    std::array<int16_t, 1920> actual = {};    /* 与采集存储分离，验证真实输出。 */
+    AudioProcessingPcmInput reference = {};
+    AudioProcessingCaptureInput input = {};
+    AudioProcessingPcmOutput output = {};
+
+    /** @brief 准备明确格式和非零 PCM，创建失败交由测试断言处理。 */
+    explicit TestStream(const AudioProcessingConfig &config)
+    {
+        size_t index = 0;
+        for (index = 0; index < capture.size(); ++index) {
+            capture[index] = static_cast<int16_t>(static_cast<int>((index * 17) % 3000) - 1500);
+            render[index] = static_cast<int16_t>(static_cast<int>((index * 31) % 6000) - 3000);
+        }
+        reference = {render.data(), config.pcm.sample_rate / 50, config.pcm.sample_rate,
+                     config.pcm.render_channels, 20000};
+        input = {{capture.data(), config.pcm.sample_rate / 50, config.pcm.sample_rate,
+                  config.pcm.capture_channels, 60000}, 40};
+        output.data = actual.data();
+        output.capacity_samples = actual.size();
+        if (audio_processing_create(&config, &handle) != MEDIA_OK)
+            std::fprintf(stderr, "[FAIL] test stream creation\n");
+    }
+    ~TestStream() { audio_processing_destroy(handle); }
+    TestStream(const TestStream &) = delete;
+    TestStream &operator=(const TestStream &) = delete;
+};
+
+/** @brief 输出明确的断言位置；Release 下不会因 NDEBUG 丢失检查。 */
+#define REQUIRE(condition) do { \
+    if (!(condition)) { \
+        std::fprintf(stderr, "[FAIL] %s:%d %s\n", __func__, __LINE__, #condition); \
+        return false; \
+    } \
+} while (0)
+
+/** @brief 逐个修改合法配置，验证非法值被拒绝且不会被填成缺省值。 */
+static bool invalid_configuration_is_rejected()
+{
+    AudioProcessingConfig base = test_config(1);
+    AudioProcessingConfig invalid = {};
+    AudioProcessingHandle *handle = nullptr;
+    int scenario = 0;
+
+    REQUIRE(audio_processing_create(nullptr, &handle) == MEDIA_ERR_INVALID_PARAM && !handle);
+    REQUIRE(audio_processing_create(&base, nullptr) == MEDIA_ERR_INVALID_PARAM);
+    for (scenario = 0; scenario < 9; ++scenario) {
+        invalid = base;
+        switch (scenario) {
+        case 0: invalid.pcm.sample_rate = 44100; break;
+        case 1: invalid.pcm.capture_channels = 0; break;
+        case 2: invalid.pcm.render_channels = 3; break;
+        case 3: invalid.pcm.max_samples_per_channel = 961; break;
+        case 4: invalid.pcm.max_samples_per_channel = 6240; break;
+        case 5: invalid.aec.enabled = 2; break;
+        case 6: invalid.aec.render_queue_capacity_blocks = 1; break;
+        case 7: invalid.aec.render_queue_capacity_blocks = 101; break;
+        default: invalid.aec.reference_timeout_ms = 0; break;
+        }
+        REQUIRE(audio_processing_create(&invalid, &handle) == MEDIA_ERR_INVALID_CONFIG && !handle);
+    }
+    audio_processing_destroy(nullptr);
+    REQUIRE(audio_processing_reset(nullptr) == MEDIA_ERR_NOT_READY);
+    return true;
+}
+
+/** @brief 拒绝错误方向格式、非 10 ms 输入、容量不足和非法延迟，失败输出不得标记有效。 */
+static bool malformed_frames_are_rejected()
+{
+    TestStream stream(test_config(1));
+    AudioProcessingCaptureInput invalid = stream.input;
+    AudioProcessingPcmInput reference = stream.reference;
+    AudioProcessingStats stats = {};
+
+    REQUIRE(stream.handle);
+    invalid.pcm.samples_per_channel = 959;
+    REQUIRE(audio_processing_process_capture(stream.handle, &invalid, &stream.output) == MEDIA_ERR_INVALID_PARAM);
+    REQUIRE(stream.output.mode == AUDIO_PROCESSING_MODE_INVALID);
+    invalid = stream.input;
+    invalid.pcm.sample_rate = 16000;
+    REQUIRE(audio_processing_process_capture(stream.handle, &invalid, &stream.output) == MEDIA_ERR_INVALID_PARAM);
+    invalid = stream.input;
+    invalid.path_delay_ms = 501;
+    REQUIRE(audio_processing_process_capture(stream.handle, &invalid, &stream.output) == MEDIA_ERR_INVALID_PARAM);
+    reference.channels = 1;
+    REQUIRE(audio_processing_submit_render(stream.handle, &reference) == MEDIA_ERR_INVALID_PARAM);
+    reference = stream.reference;
+    reference.data = nullptr;
+    REQUIRE(audio_processing_submit_render(stream.handle, &reference) == MEDIA_ERR_INVALID_PARAM);
+    stream.output.capacity_samples = 959;
+    REQUIRE(audio_processing_process_capture(stream.handle, &stream.input, &stream.output) == MEDIA_ERR_INVALID_PARAM);
+    REQUIRE(audio_processing_get_stats(stream.handle, &stats) == MEDIA_OK && stats.capture_frames == 0);
+    REQUIRE(audio_processing_set_aec_enabled(stream.handle, -1) == MEDIA_ERR_INVALID_PARAM);
+    REQUIRE(audio_processing_get_config(stream.handle, nullptr) == MEDIA_ERR_INVALID_PARAM);
+    REQUIRE(audio_processing_get_stats(stream.handle, nullptr) == MEDIA_ERR_INVALID_PARAM);
+    return true;
+}
+
+/** @brief 缺参考/关闭时逐采样直通；切换及重置后必须重新提交参考，统计保持累计。 */
+static bool switching_and_reset_clear_reference()
+{
+    TestStream stream(test_config(1));
+    AudioProcessingStats stats = {};
+    AudioProcessingConfig current = {};
+
+    REQUIRE(stream.handle);
+    REQUIRE(audio_processing_process_capture(stream.handle, &stream.input, &stream.output) == MEDIA_OK);
+    REQUIRE(stream.output.mode == AUDIO_PROCESSING_MODE_BYPASS_NO_REFERENCE);
+    REQUIRE(std::equal(stream.capture.begin(), stream.capture.begin() + 960, stream.actual.begin()));
+    REQUIRE(audio_processing_submit_render(stream.handle, &stream.reference) == MEDIA_OK);
+    REQUIRE(audio_processing_reset(stream.handle) == MEDIA_OK);
+    REQUIRE(audio_processing_process_capture(stream.handle, &stream.input, &stream.output) == MEDIA_OK);
+    REQUIRE(stream.output.mode == AUDIO_PROCESSING_MODE_BYPASS_NO_REFERENCE);
+    REQUIRE(audio_processing_set_aec_enabled(stream.handle, 0) == MEDIA_OK);
+    REQUIRE(audio_processing_submit_render(stream.handle, &stream.reference) == MEDIA_OK);
+    REQUIRE(audio_processing_process_capture(stream.handle, &stream.input, &stream.output) == MEDIA_OK);
+    REQUIRE(stream.output.mode == AUDIO_PROCESSING_MODE_BYPASS_DISABLED);
+    REQUIRE(audio_processing_set_aec_enabled(stream.handle, 1) == MEDIA_OK);
+    REQUIRE(audio_processing_set_aec_enabled(stream.handle, 1) == MEDIA_OK);
+    REQUIRE(audio_processing_process_capture(stream.handle, &stream.input, &stream.output) == MEDIA_OK);
+    REQUIRE(stream.output.mode == AUDIO_PROCESSING_MODE_BYPASS_NO_REFERENCE);
+    REQUIRE(audio_processing_get_config(stream.handle, &current) == MEDIA_OK && current.aec.enabled == 1);
+    REQUIRE(audio_processing_get_stats(stream.handle, &stats) == MEDIA_OK);
+    REQUIRE(stats.resets == 3 && stats.capture_frames == 4 && stats.render_blocks_dropped == 2);
+    REQUIRE(stats.render_blocks_queued == 2 && stats.render_queued_blocks == 0);
+    /* 原地输出也是明确支持的契约，不能因为 input/output 重合而破坏数据。 */
+    stream.output.data = stream.capture.data();
+    REQUIRE(audio_processing_process_capture(stream.handle, &stream.input, &stream.output) == MEDIA_OK);
+    REQUIRE(stream.capture[0] == -1500 && stream.output.pts_us == stream.input.pcm.pts_us);
+    return true;
+}
+
+/** @brief 有界队列溢出保留最新块、下一次采集重置；参考过期只计一次。 */
+static bool overflow_and_timeout_are_bounded()
+{
+    AudioProcessingConfig config = test_config(1, 4, 200);
+    AudioProcessingStats stats = {};
+    int index = 0;
+    TestStream stream(config);
+
+    REQUIRE(stream.handle);
+    for (index = 0; index < 3; ++index)
+        REQUIRE(audio_processing_submit_render(stream.handle, &stream.reference) == MEDIA_OK);
+    REQUIRE(audio_processing_get_stats(stream.handle, &stats) == MEDIA_OK);
+    REQUIRE(stats.render_queued_blocks == 4 && stats.render_blocks_dropped == 2 && stats.render_overflow_events == 1);
+    REQUIRE(audio_processing_process_capture(stream.handle, &stream.input, &stream.output) == MEDIA_OK);
+    REQUIRE(stream.output.mode == AUDIO_PROCESSING_MODE_AEC);
+    REQUIRE(audio_processing_get_stats(stream.handle, &stats) == MEDIA_OK && stats.resets == 1 &&
+            stats.render_blocks_processed == 4);
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    REQUIRE(audio_processing_process_capture(stream.handle, &stream.input, &stream.output) == MEDIA_OK);
+    REQUIRE(stream.output.mode == AUDIO_PROCESSING_MODE_BYPASS_NO_REFERENCE);
+    REQUIRE(std::equal(stream.capture.begin(), stream.capture.begin() + 960, stream.actual.begin()));
+    REQUIRE(audio_processing_process_capture(stream.handle, &stream.input, &stream.output) == MEDIA_OK);
+    REQUIRE(audio_processing_get_stats(stream.handle, &stats) == MEDIA_OK);
+    REQUIRE(stats.reference_timeout_events == 1 && stats.resets == 2 && stats.render_queued_blocks == 0);
+    return true;
+}
+
+/** @brief 返回指定格式的完整配置，便于测试夹具直接在函数开头初始化。 */
+static AudioProcessingConfig format_config(int rate, int capture_channels, int render_channels)
+{
+    AudioProcessingConfig config = test_config(1);
+    config.pcm.sample_rate = rate;
+    config.pcm.capture_channels = capture_channels;
+    config.pcm.render_channels = render_channels;
+    config.pcm.max_samples_per_channel = rate / 50;
+    return config;
+}
+
+/** @brief 一个格式连续执行 20 帧，检查真实 APM 调用次数与输出布局。 */
+static bool one_format_uses_real_apm(int rate, int capture_channels, int render_channels)
+{
+    TestStream stream(format_config(rate, capture_channels, render_channels));
+    AudioProcessingStats stats = {};
+    int frame = 0;
+    REQUIRE(stream.handle);
+    for (frame = 0; frame < 20; ++frame) {
+        REQUIRE(audio_processing_submit_render(stream.handle, &stream.reference) == MEDIA_OK);
+        /* 输入返回后立即覆盖，模块不得继续借用播放线程的原缓冲。 */
+        stream.render.fill(0);
+        REQUIRE(audio_processing_process_capture(stream.handle, &stream.input, &stream.output) == MEDIA_OK);
+        REQUIRE(stream.output.mode == AUDIO_PROCESSING_MODE_AEC && stream.output.channels == capture_channels &&
+                stream.output.samples_per_channel == rate / 50 && stream.output.pts_us == 60000);
+    }
+    REQUIRE(audio_processing_get_stats(stream.handle, &stats) == MEDIA_OK);
+    REQUIRE(stats.aec_frames == 20 && stats.render_blocks_processed == 40 && stats.processing_errors == 0);
+    return true;
+}
+
+/** @brief 实际调用 APM 覆盖四档采样率、采集/参考单/双声道的 16 个组合。 */
+static bool format_matrix_uses_real_apm()
+{
+    const std::array<int, 4> rates = {8000, 16000, 32000, 48000};
+    int rate = 0;
+    int capture_channels = 0;
+    int render_channels = 0;
+    size_t index = 0;
+
+    for (index = 0; index < rates.size(); ++index) {
+        rate = rates[index];
+        for (capture_channels = 1; capture_channels <= 2; ++capture_channels) {
+            for (render_channels = 1; render_channels <= 2; ++render_channels) {
+                REQUIRE(one_format_uses_real_apm(rate, capture_channels, render_channels));
+            }
+        }
+    }
+    return true;
+}
+
+/** @brief 10/20/120 ms 输入必须统一分块，不能只在固定 20 ms 情况下工作。 */
+static bool variable_frame_lengths_preserve_metadata()
+{
+    AudioProcessingConfig config = format_config(48000, 2, 2);
+    AudioProcessingHandle *handle = nullptr;
+    std::array<int16_t, 11520> samples = {};
+    const std::array<int, 3> lengths = {480, 960, 5760};
+    AudioProcessingPcmInput reference = {samples.data(), 0, 48000, 2, 123};
+    AudioProcessingCaptureInput input = {{samples.data(), 0, 48000, 2, 456}, 40};
+    AudioProcessingPcmOutput output = {};
+    AudioProcessingStats stats = {};
+    size_t index = 0;
+    bool passed = true;
+
+    config.pcm.max_samples_per_channel = 5760;
+    config.aec.render_queue_capacity_blocks = 12;
+    output.data = samples.data();
+    output.capacity_samples = samples.size();
+    REQUIRE(audio_processing_create(&config, &handle) == MEDIA_OK);
+    for (index = 0; index < lengths.size(); ++index) {
+        reference.samples_per_channel = lengths[index];
+        input.pcm.samples_per_channel = lengths[index];
+        if (audio_processing_submit_render(handle, &reference) != MEDIA_OK ||
+            audio_processing_process_capture(handle, &input, &output) != MEDIA_OK ||
+            output.samples_per_channel != lengths[index] || output.pts_us != 456 ||
+            output.mode != AUDIO_PROCESSING_MODE_AEC)
+            passed = false;
+    }
+    if (audio_processing_get_stats(handle, &stats) != MEDIA_OK || stats.aec_frames != 3 ||
+        stats.render_blocks_processed != 15 || stats.capture_samples_per_channel != 7200)
+        passed = false;
+    audio_processing_destroy(handle);
+    REQUIRE(passed);
+    return true;
+}
+
+/** @brief 两个实例不能共享参考、开关或统计，播放提交与采集/查询并发不得死锁。 */
+static bool instances_and_threads_are_isolated()
+{
+    TestStream stream(test_config(1));
+    TestStream other(test_config(1));
+    AudioProcessingStats stats = {};
+    std::atomic<int> failures(0);
+    int index = 0;
+    std::thread render_thread;
+
+    REQUIRE(stream.handle && other.handle);
+    render_thread = std::thread([&]() {
+        int iteration = 0;
+        for (iteration = 0; iteration < 100; ++iteration) {
+            if (audio_processing_submit_render(stream.handle, &stream.reference) != MEDIA_OK)
+                ++failures;
+            std::this_thread::yield();
+        }
+    });
+    /* 启动线程后不提前 REQUIRE 返回，保证无论结果如何都会 join。 */
+    for (index = 0; index < 100; ++index) {
+        if (audio_processing_process_capture(stream.handle, &stream.input, &stream.output) != MEDIA_OK ||
+            audio_processing_get_stats(stream.handle, &stats) != MEDIA_OK || stats.render_queued_blocks > 8)
+            ++failures;
+    }
+    render_thread.join();
+    REQUIRE(failures.load() == 0);
+    REQUIRE(audio_processing_process_capture(other.handle, &other.input, &other.output) == MEDIA_OK);
+    REQUIRE(other.output.mode == AUDIO_PROCESSING_MODE_BYPASS_NO_REFERENCE);
+    REQUIRE(audio_processing_get_stats(other.handle, &stats) == MEDIA_OK && stats.render_frames == 0);
+    return true;
+}
+
+/** @brief 返回非零代表公共接口契约测试失败，不能被 NDEBUG 禁用。 */
+int main()
+{
+    struct TestCase { const char *name; bool (*run)(); };
+    const TestCase tests[] = {
+        {"disabled bypass", bypass_preserves_pcm},
+        {"20 ms AEC blocks", aec_processes_render_blocks},
+        {"strict configuration", invalid_configuration_is_rejected},
+        {"strict PCM validation", malformed_frames_are_rejected},
+        {"switch/reset/in-place", switching_and_reset_clear_reference},
+        {"overflow/timeout", overflow_and_timeout_are_bounded},
+        {"16-format real APM matrix", format_matrix_uses_real_apm},
+        {"10/20/120 ms and AEC in-place", variable_frame_lengths_preserve_metadata},
+        {"independent instances/concurrency", instances_and_threads_are_isolated}
+    };
+    size_t index = 0;
+    for (index = 0; index < sizeof(tests) / sizeof(tests[0]); ++index) {
+        if (!tests[index].run())
+            return EXIT_FAILURE;
+        std::printf("[OK] %s\n", tests[index].name);
+    }
+    std::printf("[OK] audio processing contracts passed; acoustic quality NOT validated\n");
+    return EXIT_SUCCESS;
+}

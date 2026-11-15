@@ -766,6 +766,73 @@ MediaResult AudioPlayback::getStats(AudioPlaybackStats *stats) const {
 }
 
 /**
+ * @description: 通过单次 PCM status 查询取得同一状态点的延迟与可写空间。
+ * @param timing 调用方快照；失败时不保留上一次查询的旧数据。
+ * @return MEDIA_OK 成功，否则返回工程错误码并记录错误。
+ */
+MediaResult AudioPlayback::getTiming(AudioPlaybackTiming *timing) const {
+    const Impl *ctx = impl_.get();
+    snd_pcm_status_t *status = NULL;
+    snd_pcm_state_t state = SND_PCM_STATE_OPEN;
+    struct timespec begin = {};
+    struct timespec end = {};
+    int ret = 0;
+
+    if (timing == NULL) {
+        LOG_ERROR("audio playback getTiming failed: timing is NULL");
+        return MEDIA_ERR_INVALID_PARAM;
+    }
+    *timing = {};
+    if (ctx == NULL || !ctx->initialized || ctx->pcm_handle == NULL) {
+        LOG_ERROR("audio playback getTiming failed: playback is not initialized");
+        return MEDIA_ERR_NOT_READY;
+    }
+
+    /* 用调用前后的本机时间包围查询，不把用户态调用时间冒充 DMA/硬件时间戳。 */
+    if (clock_gettime(CLOCK_MONOTONIC, &begin) != 0) {
+        LOG_ERROR("audio playback getTiming failed: monotonic clock err=%s", strerror(errno));
+        return MEDIA_ERR;
+    }
+    snd_pcm_status_alloca(&status);
+    ret = snd_pcm_status(ctx->pcm_handle, status);
+    if (ret < 0) {
+        LOG_ERROR("audio playback getTiming failed: PCM status err=%s", snd_strerror(ret));
+        return audio_playback_map_alsa_error(ret);
+    }
+    if (clock_gettime(CLOCK_MONOTONIC, &end) != 0) {
+        LOG_ERROR("audio playback getTiming failed: monotonic clock err=%s", strerror(errno));
+        return MEDIA_ERR;
+    }
+
+    state = snd_pcm_status_get_state(status);
+    switch (state) {
+    case SND_PCM_STATE_PREPARED: timing->state = AUDIO_PLAYBACK_STATE_PREPARED; break;
+    case SND_PCM_STATE_RUNNING: timing->state = AUDIO_PLAYBACK_STATE_RUNNING; break;
+    case SND_PCM_STATE_XRUN: timing->state = AUDIO_PLAYBACK_STATE_XRUN; break;
+    case SND_PCM_STATE_SUSPENDED: timing->state = AUDIO_PLAYBACK_STATE_SUSPENDED; break;
+    case SND_PCM_STATE_DRAINING: timing->state = AUDIO_PLAYBACK_STATE_DRAINING; break;
+    default: timing->state = AUDIO_PLAYBACK_STATE_OTHER; break;
+    }
+    timing->query_begin_us = (uint64_t)begin.tv_sec * 1000000ULL + (uint64_t)begin.tv_nsec / 1000ULL;
+    timing->query_end_us = (uint64_t)end.tv_sec * 1000000ULL + (uint64_t)end.tv_nsec / 1000ULL;
+    timing->delay_frames = (int64_t)snd_pcm_status_get_delay(status);
+    /* 拒绝超出微秒换算安全范围的异常驱动值，不能让有符号整数溢出。 */
+    if (timing->delay_frames > INT64_MAX / 1000000LL || timing->delay_frames < INT64_MIN / 1000000LL) {
+        LOG_ERROR("audio playback getTiming failed: invalid huge delay frames=%lld", (long long)timing->delay_frames);
+        *timing = {};
+        return MEDIA_ERR;
+    }
+    timing->delay_us = timing->delay_frames * 1000000LL / ctx->config.sample_rate;
+    timing->delay_valid = state == SND_PCM_STATE_RUNNING && timing->delay_frames >= 0;
+    timing->available_frames = (uint64_t)snd_pcm_status_get_avail(status);
+    timing->buffer_frames = ctx->buffer_frames;
+    timing->start_threshold_frames = ctx->start_threshold_frames;
+    timing->written_frames = __atomic_load_n(&ctx->stats.written_frames, __ATOMIC_RELAXED);
+    timing->xrun_count = __atomic_load_n(&ctx->stats.xrun_count, __ATOMIC_RELAXED);
+    return MEDIA_OK;
+}
+
+/**
  * @description: 立即丢弃待播放数据并关闭 ALSA Playback 设备。
  */
 MediaResult AudioPlayback::deinit() {

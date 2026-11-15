@@ -44,6 +44,32 @@ struct AudioPlaybackStats {
     uint64_t xrun_count;     /* 累计检测并恢复的 Playback underrun 次数。 */
 };
 
+/** @brief 与 ALSA 类型解耦的播放状态；未列出的底层状态统一归为 OTHER。 */
+enum AudioPlaybackState {
+    AUDIO_PLAYBACK_STATE_INVALID = 0, /* 未取得有效状态。 */
+    AUDIO_PLAYBACK_STATE_PREPARED,    /* 已准备，尚未达到自动启动阈值。 */
+    AUDIO_PLAYBACK_STATE_RUNNING,     /* 硬件正在消费播放数据。 */
+    AUDIO_PLAYBACK_STATE_XRUN,        /* 播放欠载，时间连续性已中断。 */
+    AUDIO_PLAYBACK_STATE_SUSPENDED,   /* 设备挂起，不能按正常播放时序解释。 */
+    AUDIO_PLAYBACK_STATE_DRAINING,    /* 正在排空已提交数据。 */
+    AUDIO_PLAYBACK_STATE_OTHER       /* 其他状态，例如 SETUP、PAUSED、DISCONNECTED。 */
+};
+
+/** @brief 一次播放状态查询；是观测值，不是硬件逐样本播放时间戳。 */
+struct AudioPlaybackTiming {
+    uint64_t query_begin_us;       /* 查询开始的 CLOCK_MONOTONIC 时间，单位微秒。 */
+    uint64_t query_end_us;         /* 查询结束时间；实际采样时刻位于这一时间区间附近。 */
+    AudioPlaybackState state;      /* 查询得到的播放状态。 */
+    bool delay_valid;              /* 仅正常 RUNNING 且非负延迟时为 true；不能把无效值当成零延迟。 */
+    int64_t delay_frames;          /* 驱动报告的播放延迟，单位 PCM 帧；保留异常负值供诊断。 */
+    int64_t delay_us;              /* delay_frames 按实际采样率换算的微秒数，不包含声学传播延迟。 */
+    uint64_t available_frames;     /* 同一次状态查询报告的可写空间；不是播放延迟。 */
+    uint64_t buffer_frames;        /* 初始化时协商的缓冲区容量，不是当前排队帧数。 */
+    uint64_t start_threshold_frames; /* 初始化时采用的自动启动阈值。 */
+    uint64_t written_frames;       /* 查询时累计成功交付 ALSA 的帧数，不等于已发声帧数。 */
+    uint64_t xrun_count;           /* 查询时累计的播放 XRUN 恢复次数。 */
+};
+
 /**
  * @description: ALSA PCM 播放类。
  *
@@ -80,6 +106,16 @@ public:
 
     /** @description: 获取播放帧数和 XRUN 运行统计快照。 */
     MediaResult getStats(AudioPlaybackStats *stats) const;
+
+    /**
+     * @description: 查询播放状态、驱动报告延迟及本机单调时间区间，不恢复或改变播放状态。
+     * @param timing 输出快照，不能为 NULL；失败时清零，仅 MEDIA_OK 时快照有效。
+     * @return MEDIA_OK 查询成功；否则返回参数、未就绪或底层查询错误。
+     * @note 在播放所属线程调用，与 write/drain/init/deinit 串行；不支持跨线程关闭设备。
+     *       PREPARED/XRUN 等状态可查询，但 delay_valid 为 false。结果不覆盖外接音箱
+     *       内部处理和空气传播延迟，不能直接等同 APM 的完整 path_delay_ms。
+     */
+    MediaResult getTiming(AudioPlaybackTiming *timing) const;
 
     /** @description: 立即停止播放并释放 ALSA 资源，尚未播放数据会被丢弃。 */
     MediaResult deinit();
