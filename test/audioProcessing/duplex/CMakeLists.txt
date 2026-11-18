@@ -1,4 +1,4 @@
-# 本阶段只依赖 ALSA 和真实采集/播放模块，不要求 APM、MPP 或网关三方库。
+# 独立录放 + AEC 验证，只依赖 ALSA、APM 和真实采集播放模块，不依赖网关协议库。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.10)
     project(AudioDuplexValidation LANGUAGES C CXX)
@@ -7,6 +7,9 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
 endif()
 get_filename_component(RKMGW_DUPLEX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+if(NOT TARGET audio_processing)
+    add_subdirectory("${RKMGW_DUPLEX_ROOT}/bussiness/audioProcessing" "${CMAKE_CURRENT_BINARY_DIR}/audioProcessing")
+endif()
 find_path(ALSA_INCLUDE_DIR NAMES alsa/asoundlib.h)
 find_library(ALSA_LIBRARY NAMES asound)
 if(NOT ALSA_INCLUDE_DIR OR NOT ALSA_LIBRARY)
@@ -29,6 +32,7 @@ add_executable(audio_processing_duplex_test main.cpp duplexOptions.cpp duplexRec
 target_include_directories(audio_processing_duplex_test PRIVATE
     "${RKMGW_DUPLEX_ROOT}/bussiness/audioCapture/inc")
 target_include_directories(audio_processing_duplex_test SYSTEM PRIVATE "${ALSA_INCLUDE_DIR}")
+target_link_libraries(audio_processing_duplex_test PRIVATE audio_processing)
 
 add_executable(audio_playback_timing_test playback_timing_test.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../audio_processing_test_logger.cpp")

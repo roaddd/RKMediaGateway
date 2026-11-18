@@ -26,10 +26,9 @@ typedef struct {
     int max_samples_per_channel;       /* 一次调用最多接收的每声道采样数，必须为 10 ms 整数倍且不超过 120 ms。 */
 } AudioProcessingPcmConfig;
 
-/** @brief AEC 与播放参考缓存策略，所有字段必须显式填写。 */
+/** @brief AEC 开关与参考有效期限，所有字段必须显式填写。 */
 typedef struct {
     int enabled;                      /* 全局 AEC 开关，只接受 0 或 1；关闭时逐采样直通。 */
-    int render_queue_capacity_blocks; /* 参考队列容量，单位为 10 ms 块；至少容纳一次最大输入，最大 100 块。 */
     int reference_timeout_ms;          /* 无新参考后的有效期限，20～5000 ms；按本机单调时钟计时，不使用 RTP PTS。 */
 } AudioProcessingAecConfig;
 
@@ -51,7 +50,6 @@ typedef struct {
 /** @brief 一次采集处理请求。 */
 typedef struct {
     AudioProcessingPcmInput pcm; /* 麦克风采集 PCM。 */
-    int path_delay_ms;           /* 播放参考提交到对应采集处理的本地路径延迟估计，0～500 ms；不是网络 RTT。 */
 } AudioProcessingCaptureInput;
 
 /** @brief 本次成功输出采用的处理模式；AEC 模式不等于声学质量已经验收。 */
@@ -81,20 +79,16 @@ typedef struct {
     uint64_t bypass_disabled_frames;      /* 因关闭 AEC 而直通的调用次数。 */
     uint64_t bypass_no_reference_frames; /* 因参考缺失/过期而直通的调用次数。 */
     uint64_t render_frames;               /* 通过格式校验的参考提交次数，含关闭时忽略的参考。 */
-    uint64_t render_blocks_queued;        /* 累计入队的 10 ms 参考块数。 */
     uint64_t render_blocks_processed;     /* 累计交给 APM 的 10 ms 参考块数。 */
-    uint64_t render_blocks_dropped;       /* 因溢出、控制操作或过期而清除的参考块数。 */
-    uint64_t render_overflow_events;      /* 缓存溢出事件数；丢最旧参考、保留新参考，并请求重置。 */
     uint64_t reference_timeout_events;    /* 有效参考第一次过期的事件数，不逐帧重复累计。 */
-    uint64_t resets;                      /* 显式重置、开关变化、溢出恢复或参考过期产生的成功重置次数。 */
+    uint64_t resets;                      /* 包装层显式重置、开关变化或失效恢复次数，不含APM内部全部调整。 */
     uint64_t processing_errors;           /* 初始化之后的底层 APM 调用失败次数。 */
     uint64_t capture_process_total_us;    /* 成功处理调用累计耗时，包含锁等待、复制和算法，不含音频设备/网络。 */
     uint64_t capture_process_max_us;      /* 上述单次成功调用最大耗时。 */
-    size_t render_queued_blocks;          /* 查询时当前待消费参考块数。 */
 } AudioProcessingStats;
 
 /**
- * @description: 严格校验配置并创建独立处理实例，预分配有界参考存储。
+ * @description: 严格校验并创建 AEC3 实例，内部估计延迟，不要求外部延迟猜测。
  * @param config 所有成员均显式填写的配置，不能为空。
  * @param handle 输出句柄，不能为空；失败时写入 NULL。
  * @return MEDIA_OK 成功；否则返回参数、配置、内存或底层初始化错误。
@@ -109,22 +103,22 @@ MediaResult audio_processing_create(const AudioProcessingConfig *config, AudioPr
 void audio_processing_destroy(AudioProcessingHandle *handle);
 
 /**
- * @description: 复制实际播放 PCM 到有界队列，不在播放线程执行 APM 算法。
+ * @description: 按 10ms 同步分析实际播放参考，不等待采集调用，不修改输入 PCM。
  * @param handle 已创建实例。
  * @param input 最终声道/软件音量处理后的实际播放参考，不能直接传入 Opus 包。
- * @return MEDIA_OK 已接收（或 AEC 关闭时已忽略）；格式非法返回参数错误。
- * @note 调用返回后可立即释放输入。溢出时丢最旧块、统计并告警，下次采集重置算法。
+ * @return MEDIA_OK 已分析（或 AEC 关闭时已忽略）；其他错误记录日志并返回 MediaResult。
+ * @note 成功写入后及时提交完整块；XRUN/部分写入需显式 reset。返回后可释放输入。
  */
 MediaResult audio_processing_submit_render(AudioProcessingHandle *handle, const AudioProcessingPcmInput *input);
 
 /**
- * @description: 消费参考并按 10 ms 分块处理采集，一次输出保持采样数、声道和 PTS 不变。
+ * @description: 按 10ms 分块处理采集，保持采样数、声道和 PTS 不变。
  * @param handle 对应当前实际声学链路的实例。
- * @param input 采集 PCM 与本地延迟估计，不能为空。
+ * @param input 采集 PCM，不能为空；使用内部延迟估计，不调用 set_stream_delay_ms。
  * @param output 调用方提供的输出缓冲，不能为空；仅 MEDIA_OK 时数据和元数据有效。
  * @return MEDIA_OK 成功（含明确的直通）；否则为参数、未就绪或算法错误。
- * @note 支持 render 与 capture/control 并发，但同一方向的数据顺序由调用方保证。
- *       参考提交线程只持短锁复制数据；所有 APM 调用由 capture/control 串行执行。
+ * @note render/capture 可并发，同方向顺序由调用方保证；控制操作排他等待两方向。
+ *       不持算法锁进行 ALSA IO；销毁前必须停止全部使用句柄的线程。
  *       不能跨独立采集流共享实例；参考未超时但暂时没有新块时仍可继续 AEC。
  */
 MediaResult audio_processing_process_capture(AudioProcessingHandle *handle,

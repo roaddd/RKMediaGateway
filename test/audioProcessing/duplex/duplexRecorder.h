@@ -20,6 +20,10 @@ namespace rkmedia_test {
 /** @brief 一次完整/部分音频交付及其原始观测；最多支持 48kHz 双声道 20ms。 */
 struct DuplexRecord {
     bool render = false;             /* true：ALSA 接收的播放参考；false：麦克风原始采集。 */
+    bool processed = false;          /* true：提取有效MIC后经过处理模块的单声道输出；与render互斥。 */
+    uint64_t apm_begin_us = 0;        /* 处理接口调用前的单调时间，不是声卡采样时刻。 */
+    uint64_t apm_end_us = 0;          /* 处理接口返回时刻，含分块、锁和算法耗时。 */
+    int processing_mode = 0;         /* AudioProcessingMode，区分真正AEC与关闭/无参考直通。 */
     uint64_t first_sample_index = 0;  /* 此方向已归档采样的累计起点，单位每声道帧。 */
     uint64_t call_begin_us = 0;       /* read/write 之前的本机单调时钟。 */
     uint64_t call_end_us = 0;         /* read/write 返回时刻，不是硬件采样时刻。 */
@@ -69,6 +73,7 @@ private:
     /* 仅 open/finish 和文件写入线程访问；销毁前先 join。 */
     FILE *capture_file_ = NULL;       /* capture_raw.pcm，原始所有采集声道。 */
     FILE *render_file_ = NULL;        /* render_reference.pcm，成功交付 ALSA 的前缀。 */
+    FILE *processed_file_ = NULL;     /* capture_aec.pcm，单声道；关闭AEC时为选定MIC逐样本直通。 */
     FILE *timeline_file_ = NULL;      /* timing.csv，分别记录调用与播放状态。 */
     std::thread writer_ = {};        /* 唯一写盘线程。 */
     std::atomic<int> result_{MEDIA_OK}; /* 文件错误向音频生产者传播。 */

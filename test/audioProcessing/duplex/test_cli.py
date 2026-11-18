@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """通过命令行检查真实 PCM 格式校验；validate-only 不打开声卡或创建输出。"""
 import pathlib
+import os
 import csv
 import subprocess
 import sys
@@ -13,6 +14,23 @@ PROGRAM = str(pathlib.Path(sys.argv.pop(1)).resolve())
 
 class CommandLineContract(unittest.TestCase):
     """输入来自已知长度的原始 PCM，不模拟工程内的采集或播放模块。"""
+
+    def test_aec_capture_archives_selected_mic_with_explicit_bypass(self):
+        """没有参考时明确直通，输出严格等于原始录音选定声道，不伪造AEC质量。"""
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / "aec-capture"
+            result = subprocess.run([PROGRAM, "--mode", "capture", "--capture-device", "null",
+                                     "--aec", "on", "--mic-channel", "0", "--duration", "1",
+                                     "--output-dir", str(output)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            raw = (output / "capture_raw.pcm").read_bytes()
+            selected = b"".join(raw[i:i+2] for i in range(0, len(raw), 4))
+            self.assertEqual(len(selected), 96000)
+            self.assertEqual((output / "capture_aec.pcm").read_bytes(), selected)
+            summary = (output / "summary.txt").read_text()
+            self.assertIn("aec=on\n", summary)
+            self.assertIn("aec_channels=1\n", summary)
+            self.assertIn("bypass_no_reference_frames=50\n", summary)
 
     def test_validate_without_touching_devices_or_output(self):
         """有效双工配置可在没有声卡的环境预检。"""
@@ -27,6 +45,26 @@ class CommandLineContract(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr.decode())
             self.assertIn(b"aec=off", result.stdout)
             self.assertFalse(output.exists())
+
+    def test_disabled_aec_preserves_each_selected_channel(self):
+        """真实ALSA file采集提供左右不同的已知PCM，验证声道选择及关闭AEC后的精确输出。"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            source = root / "capture.pcm"
+            source.write_bytes(b"\x01\x02\x03\x04" * 48000)
+            config = root / "alsa.conf"
+            config.write_text('pcm.fixture { type file slave.pcm { type null } '
+                              'file "/dev/null" infile "' + str(source) + '" format "raw" }\n')
+            environment = dict(os.environ, ALSA_CONFIG_PATH=str(config))
+            for channel, sample in [(0, b"\x01\x02"), (1, b"\x03\x04")]:
+                output = root / ("channel-" + str(channel))
+                result = subprocess.run([PROGRAM, "--mode", "capture", "--capture-device", "fixture",
+                                         "--aec", "off", "--mic-channel", str(channel), "--duration", "1",
+                                         "--output-dir", str(output)], env=environment,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                self.assertEqual((output / "capture_raw.pcm").read_bytes(), source.read_bytes())
+                self.assertEqual((output / "capture_aec.pcm").read_bytes(), sample * 48000)
 
     def test_null_playback_archives_exactly_the_accepted_pcm(self):
         """经过真实播放模块及 ALSA null，输出引用与输入逐字节一致。"""

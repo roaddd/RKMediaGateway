@@ -1,9 +1,10 @@
 /** @file duplexSession.cpp
- * @brief 真实 ALSA 录放验证，复用业务采集/播放模块，不接入正式网关或 APM。
+ * @brief 独立 ALSA 双工/AEC 对照验证，复用真实模块，不接入正式网关。
  */
 #include "duplexOptions.h"
 #include "duplexRecorder.h"
 #include "audioCapture.h"
+#include "audioProcessing.h"
 
 #include <atomic>
 #include <chrono>
@@ -50,6 +51,8 @@ private:
     void playbackMain();
     /** @brief 采集主线程：保存所有声道，双工时额外录到排空播放后 200ms。 */
     MediaResult captureMain();
+    /** @brief 从原始块提取有效MIC，处理一次并归档独立单声道结果，失败不伪造输出。 */
+    MediaResult processCaptureFrame(const DuplexRecord &raw);
     /** @brief 保留首个失败原因并通知另一个方向在下一次 IO 边界停止。 */
     void fail(MediaResult result, const char *operation);
     /** @brief 保存解释 PCM/CSV 必需的格式、计数和最终结果。 */
@@ -59,6 +62,7 @@ private:
     const DuplexOptions &options_;
     rkmedia::AudioPlayback playback_ = {};
     AudioCaptureCtx capture_ = {};
+    AudioProcessingHandle *processor_ = nullptr; /* 两方向共用同一声学链路实例；join后才销毁。 */
     DuplexRecorder recorder_ = {};
     std::vector<int16_t> source_ = {}; /* 最多约 55MiB（48k 双声道 300s），运行前一次分配。 */
     std::thread playback_thread_ = {};
@@ -85,6 +89,7 @@ DuplexSession::~DuplexSession()
     recorder_.finish();
     playback_.deinit();
     audio_capture_deinit(&capture_);
+    audio_processing_destroy(processor_);
 }
 
 void DuplexSession::fail(MediaResult result, const char *operation)
@@ -127,6 +132,7 @@ MediaResult DuplexSession::initialize()
     };
     rkmedia::AudioPlaybackConfig actual_playback = {};
     AudioCaptureConfig capture_config = {};
+    AudioProcessingConfig processing_config = {};
     MediaResult result = MEDIA_OK;
 
     result = loadPlayback();
@@ -134,6 +140,14 @@ MediaResult DuplexSession::initialize()
     result = recorder_.open(options_);
     if (result != MEDIA_OK) return result;
     output_opened_ = true;
+    if (options_.mode != DuplexMode::Playback) {
+        /* 采集原始声道全部保留，但只将已选择的有效MIC交给算法；参考与实际播放同格式。 */
+        processing_config.pcm = {options_.sample_rate, 1, options_.playback_channels, options_.sample_rate / 50};
+        processing_config.aec.enabled = options_.aec_enabled ? 1 : 0;
+        processing_config.aec.reference_timeout_ms = 1500;
+        result = audio_processing_create(&processing_config, &processor_);
+        if (result != MEDIA_OK) return result;
+    }
     if (options_.mode != DuplexMode::Capture) {
         result = playback_.init(&playback_config);
         if (result != MEDIA_OK) return result;
@@ -172,6 +186,8 @@ void DuplexSession::playbackMain()
     rkmedia::AudioPlaybackStats stats = {};
     MediaResult write_result = MEDIA_OK;
     MediaResult result = MEDIA_OK;
+    MediaResult processing_result = MEDIA_OK;
+    AudioProcessingPcmInput reference = {};
     size_t offset = 0;
     size_t frames = static_cast<size_t>(options_.sample_rate / 50);
     size_t step = frames * options_.playback_channels;
@@ -200,7 +216,18 @@ void DuplexSession::playbackMain()
             std::memcpy(record.samples.data(), source_.data() + offset,
                         static_cast<size_t>(accepted) * options_.playback_channels * sizeof(int16_t));
             render_frames_ += accepted;
+            /* 只分析完整、无XRUN的成功写入；失败前缀仍归档，但不冒充可信参考。 */
+            processing_result = MEDIA_OK;
+            if (processor_ != nullptr && result == MEDIA_OK && write_result == MEDIA_OK &&
+                accepted == frames && playback_xruns_ == 0) {
+                reference = {record.samples.data(), record.frames, options_.sample_rate,
+                             options_.playback_channels, record.first_sample_index * 1000000ULL / options_.sample_rate};
+                record.apm_begin_us = nowUs();
+                processing_result = audio_processing_submit_render(processor_, &reference);
+                record.apm_end_us = nowUs();
+            }
             if (recorder_.submit(record) != MEDIA_OK) { fail(MEDIA_ERR, "archive playback"); break; }
+            if (processing_result != MEDIA_OK) { fail(processing_result, "analyze playback reference"); break; }
             if (write_result != MEDIA_OK) { fail(write_result, "playback write"); break; }
             if (result != MEDIA_OK) { fail(result, "playback timing"); break; }
             if (playback_xruns_ != 0 || record.playback.state == rkmedia::AUDIO_PLAYBACK_STATE_XRUN ||
@@ -265,6 +292,8 @@ MediaResult DuplexSession::captureMain()
             std::fprintf(stderr, "[ERROR] capture XRUN: sample timeline is discontinuous\n");
             return MEDIA_ERR;
         }
+        result = processCaptureFrame(record);
+        if (result != MEDIA_OK) return result;
         if (options_.mode == DuplexMode::Capture && capture_frames_ >= target_frames) break;
         done = playback_done_us_.load();
         if (options_.mode == DuplexMode::Duplex && done != 0 && record.call_end_us >= done + 200000ULL) break;
@@ -276,21 +305,59 @@ MediaResult DuplexSession::captureMain()
     return MEDIA_OK;
 }
 
+/**
+ * @description: 保持原始录音不变，提取指定MIC并在采集方向调用APM，输出相同帧数的单声道。
+ * @param raw 已独立归档的原始采集块，PCM首样本编号和PTS在输出中保持不变。
+ * @return MEDIA_OK 输出已进入有界归档队列；否则打印错误，整次实验失败。
+ */
+MediaResult DuplexSession::processCaptureFrame(const DuplexRecord &raw)
+{
+    DuplexRecord processed = raw;
+    std::array<int16_t, 960> mic = {};
+    AudioProcessingCaptureInput input = {};
+    AudioProcessingPcmOutput output = {};
+    MediaResult result = MEDIA_OK;
+    int index = 0;
+
+    for (index = 0; index < raw.frames; ++index)
+        mic[static_cast<size_t>(index)] = raw.samples[static_cast<size_t>(index) * raw.channels + options_.mic_channel];
+    processed.processed = true;
+    processed.channels = 1;
+    input.pcm = {mic.data(), raw.frames, options_.sample_rate, 1, raw.pts_us};
+    output.data = processed.samples.data();
+    output.capacity_samples = processed.samples.size();
+    processed.apm_begin_us = nowUs();
+    result = audio_processing_process_capture(processor_, &input, &output);
+    processed.apm_end_us = nowUs();
+    if (result != MEDIA_OK) {
+        std::fprintf(stderr, "[ERROR] APM capture processing failed: result=%d\n", result);
+        return result;
+    }
+    processed.processing_mode = static_cast<int>(output.mode);
+    return recorder_.submit(processed);
+}
+
 MediaResult DuplexSession::writeSummary()
 {
     FILE *file = NULL;
     std::string path = options_.output_dir + "/summary.txt";
     int printed = 0;
     int closed = 0;
+    AudioProcessingStats stats = {};
+    MediaResult result = MEDIA_OK;
 
     if (!output_opened_) return MEDIA_OK;
+    if (processor_ != nullptr) {
+        result = audio_processing_get_stats(processor_, &stats);
+        if (result != MEDIA_OK) return result;
+    }
     file = std::fopen(path.c_str(), "wx");
     if (file == NULL) {
         std::fprintf(stderr, "[ERROR] create summary failed\n");
         return MEDIA_ERR;
     }
     printed = std::fprintf(file,
-        "mode=%s\naec=off\nformat=S16_LE_interleaved\nsample_rate=%d\ncapture_channels=%d\n"
+        "mode=%s\naec=%s\nformat=S16_LE_interleaved\nsample_rate=%d\ncapture_channels=%d\n"
         "playback_channels=%d\nrequested_duration_seconds=%d\nperiod_frames=%d\nbuffer_periods=4\n"
         "playback_start_threshold_periods=2\nrun_begin_us=%llu\nrun_end_us=%llu\n"
         "capture_frames=%llu\nrender_accepted_frames=%llu\ncapture_xruns=%llu\nplayback_xruns=%llu\n"
@@ -299,12 +366,21 @@ MediaResult DuplexSession::writeSummary()
         "capture_pts=software_sample_counter_not_hardware_ADC_timestamp\n"
         "start=independent_playback_and_capture_not_atomic_hardware_trigger\n"
         "quality=manual_inspection_required_even_when_result_is_zero\n",
-        modeName(options_.mode), options_.sample_rate, options_.capture_channels, options_.playback_channels,
+        modeName(options_.mode), options_.aec_enabled ? "on" : "off", options_.sample_rate, options_.capture_channels, options_.playback_channels,
         options_.duration_seconds, options_.sample_rate / 50,
         static_cast<unsigned long long>(run_begin_us_), static_cast<unsigned long long>(run_end_us_),
         static_cast<unsigned long long>(capture_frames_), static_cast<unsigned long long>(render_frames_),
         static_cast<unsigned long long>(capture_xruns_), static_cast<unsigned long long>(playback_xruns_),
         interrupted ? 1 : 0, result_.load());
+    if (printed >= 0) printed = std::fprintf(file,
+        "aec_channels=1\nmic_channel=%d\ndelay_policy=internal\nexternal_delay_supplied=0\n"
+        "aec_frames=%llu\nbypass_disabled_frames=%llu\nbypass_no_reference_frames=%llu\n"
+        "render_blocks_processed=%llu\nprocessing_errors=%llu\nprocessing_resets=%llu\n",
+        options_.mic_channel, static_cast<unsigned long long>(stats.aec_frames),
+        static_cast<unsigned long long>(stats.bypass_disabled_frames),
+        static_cast<unsigned long long>(stats.bypass_no_reference_frames),
+        static_cast<unsigned long long>(stats.render_blocks_processed),
+        static_cast<unsigned long long>(stats.processing_errors), static_cast<unsigned long long>(stats.resets));
     closed = std::fclose(file);
     if (printed < 0 || closed != 0) {
         std::fprintf(stderr, "[ERROR] write/close summary failed\n");

@@ -66,7 +66,7 @@ extern "C" MediaResult audio_processing_submit_render(AudioProcessingHandle *han
     return guarded_call("submit render", [&]() { return handle->processor.submitRender(input); });
 }
 
-/** @description: 将公共采集处理请求交给唯一算法执行方向，不向 C 调用方泄漏异常。 */
+/** @description: 将公共采集请求交给采集处理方向，不向 C 调用方泄漏异常。 */
 extern "C" MediaResult audio_processing_process_capture(AudioProcessingHandle *handle,
                                                          const AudioProcessingCaptureInput *input,
                                                          AudioProcessingPcmOutput *output)

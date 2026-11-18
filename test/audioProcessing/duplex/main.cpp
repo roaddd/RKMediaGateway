@@ -1,5 +1,5 @@
 /** @file main.cpp
- * @brief Mic/软件参考基础验证入口；不包含网络、编码器或 AEC 算法。
+ * @brief 独立 Mic/软件参考/AEC 对照入口，不包含网络与编码器。
  */
 #include "duplexOptions.h"
 
@@ -17,8 +17,8 @@ int main(int argc, char **argv)
         result = rkmedia_test::parseOptions(argc, argv, &options);
         if (result != MEDIA_OK) return 1;
         if (options.help) { rkmedia_test::printUsage(); return 0; }
-        std::printf("[INFO] mode=%s aec=off rate=%d capture_channels=%d playback_channels=%d duration=%ds\n",
-                    rkmedia_test::modeName(options.mode), options.sample_rate,
+        std::printf("[INFO] mode=%s aec=%s rate=%d capture_channels=%d playback_channels=%d duration=%ds\n",
+                    rkmedia_test::modeName(options.mode), options.aec_enabled ? "on" : "off", options.sample_rate,
                     options.capture_channels, options.playback_channels, options.duration_seconds);
         std::fflush(stdout);
         if (options.validate_only) {

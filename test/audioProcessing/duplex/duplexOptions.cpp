@@ -75,11 +75,13 @@ static MediaResult validateInput(const DuplexOptions &options)
     return MEDIA_OK;
 }
 
-/** @brief 输出可直接执行的帮助，明确工具不调用 AEC。 */
+/** @brief 输出可直接执行的帮助，区分AEC关闭直通与内部延迟估计模式。 */
 void printUsage()
 {
     std::puts("audio_processing_duplex_test --output-dir NEW_DIR [options]\n"
-              "  --mode duplex|capture|playback     default duplex; aec=off\n"
+              "  --mode duplex|capture|playback     default duplex\n"
+              "  --aec on|off                     default off; AEC3 internal delay estimator\n"
+              "  --mic-channel N                  0-based valid MIC channel, default 0; output mono\n"
               "  --input FILE                      raw interleaved S16_LE; required for playback\n"
               "  --duration SECONDS                1..300, default 10; no file looping\n"
               "  --rate HZ                         8000/16000/32000/48000, default 48000\n"
@@ -138,6 +140,12 @@ MediaResult parseOptions(int argc, char **argv, DuplexOptions *options)
         else if (key == "--rate") result = parseInteger(value.c_str(), 8000, 48000, &options->sample_rate);
         else if (key == "--capture-channels") result = parseInteger(value.c_str(), 1, 2, &options->capture_channels);
         else if (key == "--playback-channels") result = parseInteger(value.c_str(), 1, 2, &options->playback_channels);
+        else if (key == "--mic-channel") result = parseInteger(value.c_str(), 0, 1, &options->mic_channel);
+        else if (key == "--aec") {
+            if (value == "on") options->aec_enabled = true;
+            else if (value == "off") options->aec_enabled = false;
+            else result = MEDIA_ERR_INVALID_PARAM;
+        }
         else if (key == "--mode") {
             if (value == "duplex") options->mode = DuplexMode::Duplex;
             else if (value == "capture") options->mode = DuplexMode::Capture;
@@ -153,6 +161,11 @@ MediaResult parseOptions(int argc, char **argv, DuplexOptions *options)
         }
     }
     if (options->help) return MEDIA_OK;
+    if (options->mic_channel >= options->capture_channels ||
+        (options->mode == DuplexMode::Playback && options->aec_enabled)) {
+        std::fprintf(stderr, "[ERROR] invalid MIC channel or AEC enabled without capture\n");
+        return MEDIA_ERR_INVALID_PARAM;
+    }
     if (options->sample_rate != 8000 && options->sample_rate != 16000 &&
         options->sample_rate != 32000 && options->sample_rate != 48000) {
         std::fprintf(stderr, "[ERROR] unsupported sample rate\n");

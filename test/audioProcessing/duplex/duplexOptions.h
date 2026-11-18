@@ -10,7 +10,7 @@
 
 namespace rkmedia_test {
 
-/** @brief 基础链路验证模式；本阶段所有模式均不启用 AEC。 */
+/** @brief 独立录放模式，AEC可选，不连接正式网关。 */
 enum class DuplexMode { Duplex, Capture, Playback };
 
 /** @brief 命令行配置；默认值仅由工具提供，不修改业务模块的参数校验策略。 */
@@ -24,6 +24,8 @@ struct DuplexOptions {
     int capture_channels = 2;           /* 原始采集所有配置声道，包括静音声道。 */
     int playback_channels = 2;          /* 输入文件与实际播放参考的声道数。 */
     int duration_seconds = 10;          /* 播放/单独采集时长，1～300 秒，不循环补齐素材。 */
+    int mic_channel = 0;                /* 从原始采集提取的有效MIC声道，0起始；处理后固定单声道。 */
+    bool aec_enabled = false;            /* 默认直通对照，开启后只启用AEC，不启用NS/AGC。 */
     bool validate_only = false;        /* 只校验参数和文件，不打开设备、不创建输出。 */
     bool help = false;                 /* 打印用法后正常退出。 */
 };
@@ -42,7 +44,7 @@ void printUsage();
 /** @brief 返回稳定的模式名称，供日志和结果文件使用。 */
 const char *modeName(DuplexMode mode);
 
-/** @brief 用真实 Capture/Playback 模块完成本地录放；本阶段不链接 APM。 */
+/** @brief 用真实 Capture/Playback/APM 完成本地对照实验，不访问正式网关。 */
 MediaResult runDuplexTest(const DuplexOptions &options);
 
 } // namespace rkmedia_test

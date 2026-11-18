@@ -28,8 +28,9 @@ MediaResult DuplexRecorder::open(const DuplexOptions &options)
     /* 新目录以外不创建文件；即使失败也保留部分结果，禁止重跑时覆盖。 */
     capture_file_ = std::fopen((directory + "/capture_raw.pcm").c_str(), "wbx");
     render_file_ = std::fopen((directory + "/render_reference.pcm").c_str(), "wbx");
+    processed_file_ = std::fopen((directory + "/capture_aec.pcm").c_str(), "wbx");
     timeline_file_ = std::fopen((directory + "/timing.csv").c_str(), "wx");
-    if (capture_file_ == NULL || render_file_ == NULL || timeline_file_ == NULL) {
+    if (capture_file_ == NULL || render_file_ == NULL || processed_file_ == NULL || timeline_file_ == NULL) {
         std::fprintf(stderr, "[ERROR] open recording files failed: %s\n", std::strerror(errno));
         result_.store(MEDIA_ERR);
         return MEDIA_ERR;
@@ -37,7 +38,8 @@ MediaResult DuplexRecorder::open(const DuplexOptions &options)
     if (std::fprintf(timeline_file_, "direction,first_sample_index,frames,channels,call_begin_us,call_end_us,"
         "capture_pts_us,capture_interval_us,xruns,query_begin_us,query_end_us,playback_state,delay_valid,"
         "delay_frames,delay_us,available_frames,buffer_frames,start_threshold_frames,accepted_total,"
-        "ch0_peak,ch0_rms,ch0_near_rail,ch0_zero,ch1_peak,ch1_rms,ch1_near_rail,ch1_zero\n") < 0) {
+        "ch0_peak,ch0_rms,ch0_near_rail,ch0_zero,ch1_peak,ch1_rms,ch1_near_rail,ch1_zero,"
+        "apm_begin_us,apm_end_us,processing_mode\n") < 0) {
         std::fprintf(stderr, "[ERROR] write CSV header failed\n");
         result_.store(MEDIA_ERR);
         return MEDIA_ERR;
@@ -55,7 +57,7 @@ MediaResult DuplexRecorder::submit(const DuplexRecord &record)
         std::fprintf(stderr, "[ERROR] recording writer has failed\n");
         return static_cast<MediaResult>(result_.load());
     }
-    if (closing_ || queue_.empty() || record.frames < 0 || record.channels < 1 || record.channels > 2 ||
+    if (closing_ || queue_.empty() || (record.render && record.processed) || record.frames < 0 || record.channels < 1 || record.channels > 2 ||
         static_cast<size_t>(record.frames) * record.channels > record.samples.size()) {
         std::fprintf(stderr, "[ERROR] invalid recording or closed writer\n");
         return MEDIA_ERR_INVALID_PARAM;
@@ -95,7 +97,7 @@ void DuplexRecorder::workerMain()
 
 MediaResult DuplexRecorder::writeRecord(const DuplexRecord &record)
 {
-    FILE *pcm = record.render ? render_file_ : capture_file_;
+    FILE *pcm = record.processed ? processed_file_ : (record.render ? render_file_ : capture_file_);
     const rkmedia::AudioPlaybackTiming &timing = record.playback;
     uint64_t rail[2] = {};
     uint64_t zeros[2] = {};
@@ -125,8 +127,8 @@ MediaResult DuplexRecorder::writeRecord(const DuplexRecord &record)
         if (record.frames > 0) rms[channel] = std::sqrt(squares[channel] / record.frames);
     }
     result = std::fprintf(timeline_file_, "%s,%llu,%d,%d,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%d,%d,"
-        "%lld,%lld,%llu,%llu,%llu,%llu,%d,%.3f,%llu,%llu,%d,%.3f,%llu,%llu\n",
-        record.render ? "render" : "capture", static_cast<unsigned long long>(record.first_sample_index),
+        "%lld,%lld,%llu,%llu,%llu,%llu,%d,%.3f,%llu,%llu,%d,%.3f,%llu,%llu,%llu,%llu,%d\n",
+        record.processed ? "processed" : (record.render ? "render" : "capture"), static_cast<unsigned long long>(record.first_sample_index),
         record.frames, record.channels, static_cast<unsigned long long>(record.call_begin_us),
         static_cast<unsigned long long>(record.call_end_us), static_cast<unsigned long long>(record.pts_us),
         static_cast<unsigned long long>(record.interval_us), static_cast<unsigned long long>(record.xruns),
@@ -136,7 +138,9 @@ MediaResult DuplexRecorder::writeRecord(const DuplexRecord &record)
         static_cast<unsigned long long>(timing.buffer_frames), static_cast<unsigned long long>(timing.start_threshold_frames),
         static_cast<unsigned long long>(timing.written_frames), peak[0], rms[0],
         static_cast<unsigned long long>(rail[0]), static_cast<unsigned long long>(zeros[0]), peak[1], rms[1],
-        static_cast<unsigned long long>(rail[1]), static_cast<unsigned long long>(zeros[1]));
+        static_cast<unsigned long long>(rail[1]), static_cast<unsigned long long>(zeros[1]),
+        static_cast<unsigned long long>(record.apm_begin_us), static_cast<unsigned long long>(record.apm_end_us),
+        record.processing_mode);
     if (result < 0) {
         std::fprintf(stderr, "[ERROR] write timing CSV failed\n");
         return MEDIA_ERR;
@@ -147,14 +151,14 @@ MediaResult DuplexRecorder::writeRecord(const DuplexRecord &record)
 MediaResult DuplexRecorder::finish()
 {
     std::unique_lock<std::mutex> lock(queue_mutex_);
-    FILE **files[3] = {&capture_file_, &render_file_, &timeline_file_};
+    FILE **files[4] = {&capture_file_, &render_file_, &timeline_file_, &processed_file_};
     size_t index = 0;
 
     closing_ = true;
     available_.notify_one();
     lock.unlock();
     if (writer_.joinable()) writer_.join();
-    for (; index < 3; ++index) {
+    for (; index < 4; ++index) {
         if (*files[index] != NULL) {
             if (std::fclose(*files[index]) != 0) {
                 std::fprintf(stderr, "[ERROR] flush/close recording file failed: %s\n", std::strerror(errno));

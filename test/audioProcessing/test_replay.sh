@@ -29,13 +29,13 @@ printf '\001\002\003\004\005\006\007\010' |
     dd of="$workspace/capture.pcm" conv=notrunc 2>/dev/null
 
 "$program" "$workspace/capture.pcm" "$workspace/render.pcm" "$workspace/bypass.pcm" \
-    48000 1 2 40 0 >"$workspace/tool.log" 2>&1
+    48000 1 2 0 >"$workspace/tool.log" 2>&1
 cmp "$workspace/capture.pcm" "$workspace/bypass.pcm"
 grep 'capture_frames=10 aec_frames=0' "$workspace/tool.log"
 echo '[OK] offline disabled output is bit-exact'
 
 "$program" "$workspace/capture.pcm" "$workspace/render.pcm" "$workspace/aec.pcm" \
-    48000 1 2 40 1 >"$workspace/tool.log" 2>&1
+    48000 1 2 1 >"$workspace/tool.log" 2>&1
 test "$(wc -c <"$workspace/aec.pcm")" -eq 19200
 grep 'capture_frames=10 aec_frames=10' "$workspace/tool.log"
 echo '[OK] offline enabled output preserves sample count'
@@ -43,7 +43,7 @@ echo '[OK] offline enabled output preserves sample count'
 # 不足 20 ms 的尾数据不能被静默丢弃。
 printf '\001' >>"$workspace/capture.pcm"
 if "$program" "$workspace/capture.pcm" "$workspace/render.pcm" "$workspace/partial.pcm" \
-    48000 1 2 40 0 >"$workspace/tool.log" 2>&1; then
+    48000 1 2 0 >"$workspace/tool.log" 2>&1; then
     echo '[ERROR] partial frame was accepted' >&2
     exit 1
 fi
@@ -53,7 +53,7 @@ echo '[OK] partial frame rejected'
 # 用较短采集文件与原参考对照；不用上一用例的损坏尾数据。
 dd if="$workspace/capture.pcm" of="$workspace/short.pcm" bs=1920 count=9 2>/dev/null
 if "$program" "$workspace/short.pcm" "$workspace/render.pcm" "$workspace/mismatch.pcm" \
-    48000 1 2 40 0 >"$workspace/tool.log" 2>&1; then
+    48000 1 2 0 >"$workspace/tool.log" 2>&1; then
     echo '[ERROR] mismatched durations were accepted' >&2
     exit 1
 fi
@@ -62,7 +62,7 @@ echo '[OK] mismatched durations rejected'
 
 printf 'keep existing file' >"$workspace/existing.pcm"
 if "$program" "$workspace/capture.pcm" "$workspace/render.pcm" "$workspace/existing.pcm" \
-    48000 1 2 40 0 >"$workspace/tool.log" 2>&1; then
+    48000 1 2 0 >"$workspace/tool.log" 2>&1; then
     echo '[ERROR] existing output was overwritten' >&2
     exit 1
 fi
@@ -70,7 +70,7 @@ test "$(cat "$workspace/existing.pcm")" = 'keep existing file'
 echo '[OK] existing output preserved'
 
 if "$program" "$workspace/capture.pcm" "$workspace/render.pcm" "$workspace/invalid.pcm" \
-    48000 1 2 40 2 >"$workspace/tool.log" 2>&1; then
+    48000 1 2 2 >"$workspace/tool.log" 2>&1; then
     echo '[ERROR] invalid switch was accepted' >&2
     exit 1
 fi

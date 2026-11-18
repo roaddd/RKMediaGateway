@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="drawio" version="26.0.0">
+  <diagram id="audio-processing-architecture" name="audioProcessing模块关系">
+    <mxGraphModel dx="2160" dy="960" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2160" pageHeight="960" background="#ffffff">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="2" value="audioProcessing：当前实现关系" style="text;html=1;fontSize=26;fontStyle=1;fontColor=#243746;align=left;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="60" y="40" width="900" height="50" as="geometry"/>
+        </mxCell>
+        <mxCell id="3" value="调用方提供线程与存储；模块不自建线程，不操作声卡；正式网关尚未接入。" style="text;html=1;fontSize=16;fontColor=#555555;align=left;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="60" y="110" width="1900" height="40" as="geometry"/>
+        </mxCell>
+        <mxCell id="4" value="&lt;b&gt;外部调用方&lt;/b&gt;&lt;br&gt;当前：契约/离线测试&lt;br&gt;提供参考 PCM 和采集 PCM" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fontSize=16;fillColor=#dae8fc;strokeColor=#6c8ebf;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="60" y="240" width="240" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="5" value="&lt;b&gt;公共 C Interface&lt;/b&gt;&lt;br&gt;audioProcessing.h/.cpp&lt;br&gt;不透明 Handle / 生命周期&lt;br&gt;异常转 MediaResult" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fontSize=16;fillColor=#ffe6cc;strokeColor=#d79b00;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="580" y="240" width="260" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="6" value="&lt;b&gt;AudioProcessor&lt;/b&gt;&lt;br&gt;Handle 直接持有&lt;br&gt;配置 / 状态 / 统计&lt;br&gt;两把锁 / 10 ms 分块" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fontSize=16;fillColor=#dae8fc;strokeColor=#6c8ebf;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="1120" y="240" width="280" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="7" value="&lt;b&gt;APM 2.1 / AEC3&lt;/b&gt;&lt;br&gt;ProcessReverseStream&lt;br&gt;ProcessStream&lt;br&gt;NS / AGC 关闭" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fontSize=16;fillColor=#f5f5f5;strokeColor=#666666;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="1680" y="240" width="280" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="8" value="&lt;b&gt;render_queue_&lt;/b&gt;&lt;br&gt;有界 10 ms 环形队列&lt;br&gt;参考锁下复制入队&lt;br&gt;溢出丢旧块并标记待重置" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fontSize=16;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="1120" y="620" width="280" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="9" value="&lt;b&gt;render_batch_&lt;/b&gt;&lt;br&gt;预分配消费快照&lt;br&gt;取走后释放参考锁&lt;br&gt;由处理锁保护算法使用" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fontSize=16;fillColor=#fff2cc;strokeColor=#d6b656;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="1680" y="620" width="280" height="120" as="geometry"/>
+        </mxCell>
+        <mxCell id="10" value="PCM / 控制 / 查询" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=14;labelBackgroundColor=#ffffff;endArrow=block;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="4" target="5">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="11" value="转发与资源所有权" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=14;labelBackgroundColor=#ffffff;endArrow=block;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="5" target="6">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="12" value="持处理锁串行调用" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=14;labelBackgroundColor=#ffffff;endArrow=block;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="6" target="7">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="13" value="参考入队 / 取快照" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=14;labelBackgroundColor=#ffffff;endArrow=block;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="6" target="8">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="14" value="顺序复制 / 清逻辑队列" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=14;labelBackgroundColor=#ffffff;endArrow=block;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="8" target="9">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="15" value="参考 PCM：每块 10 ms" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;fontSize=14;labelBackgroundColor=#ffffff;endArrow=block;endFill=1;exitX=0.5;exitY=0;entryX=0.5;entryY=1;" edge="1" parent="1" source="9" target="7">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="16" value="图例：颜色表示职责，箭头表示当前调用或数据关系" style="swimlane;startSize=40;horizontal=1;html=1;container=1;collapsible=0;pointerEvents=0;fontSize=15;fontStyle=1;fillColor=#ffffff;strokeColor=#cccccc;" vertex="1" parent="1">
+          <mxGeometry x="60" y="620" width="720" height="180" as="geometry"/>
+        </mxCell>
+        <mxCell id="17" value="" style="rounded=0;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="16">
+          <mxGeometry x="30" y="70" width="40" height="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="18" value="调用方 / 处理实现" style="text;html=1;align=left;fontSize=14;" vertex="1" parent="16">
+          <mxGeometry x="90" y="70" width="220" height="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="19" value="" style="rounded=0;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;" vertex="1" parent="16">
+          <mxGeometry x="360" y="70" width="40" height="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="20" value="公共 Interface" style="text;html=1;align=left;fontSize=14;" vertex="1" parent="16">
+          <mxGeometry x="420" y="70" width="230" height="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="21" value="" style="rounded=0;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="16">
+          <mxGeometry x="30" y="120" width="40" height="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="22" value="有界 PCM 存储" style="text;html=1;align=left;fontSize=14;" vertex="1" parent="16">
+          <mxGeometry x="90" y="120" width="220" height="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="23" value="" style="rounded=0;html=1;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="16">
+          <mxGeometry x="360" y="120" width="40" height="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="24" value="第三方算法依赖" style="text;html=1;align=left;fontSize=14;" vertex="1" parent="16">
+          <mxGeometry x="420" y="120" width="230" height="20" as="geometry"/>
+        </mxCell>
+        <mxCell id="25" value="输出属于调用方；参考提交不调用 APM；算法执行期间不持有参考锁。" style="text;html=1;fontSize=16;fontColor=#555555;align=left;" vertex="1" parent="1">
+          <mxGeometry x="60" y="860" width="1900" height="40" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

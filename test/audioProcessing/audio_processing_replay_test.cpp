@@ -3,7 +3,7 @@
  * @brief 成对 S16_LE PCM 离线回放：播放参考与麦克风输入只来自文件，不操作声卡。
  *
  * 用法：audio_processing_replay_test capture.pcm render.pcm output.pcm
- *       sample_rate capture_channels render_channels path_delay_ms aec_enabled
+ *       sample_rate capture_channels render_channels aec_enabled
  * 每次输入 20 ms，模块内部拆为 10 ms；两文件必须等时长且无不足 20 ms 的尾数据。
  * 本程序不验证 ALSA 延迟、声学参考同步或真实回声抑制效果。
  */
@@ -36,19 +36,14 @@ bool parse_integer(const char *text, int *value)
 }
 
 /** @brief 明确填写所有模块配置；合法范围交给模块统一校验，不复制第二套规则。 */
-MediaResult parse_configuration(char **argv, AudioProcessingConfig *config, int *delay_ms)
+MediaResult parse_configuration(char **argv, AudioProcessingConfig *config)
 {
     if (!parse_integer(argv[4], &config->pcm.sample_rate) ||
         !parse_integer(argv[5], &config->pcm.capture_channels) ||
         !parse_integer(argv[6], &config->pcm.render_channels) ||
-        !parse_integer(argv[7], delay_ms) || !parse_integer(argv[8], &config->aec.enabled))
+        !parse_integer(argv[7], &config->aec.enabled))
         return MEDIA_ERR_INVALID_PARAM;
-    if (*delay_ms < 0 || *delay_ms > 500) {
-        std::fprintf(stderr, "[ERROR] path_delay_ms must be between 0 and 500\n");
-        return MEDIA_ERR_INVALID_PARAM;
-    }
     config->pcm.max_samples_per_channel = config->pcm.sample_rate / 50;
-    config->aec.render_queue_capacity_blocks = 8;
     config->aec.reference_timeout_ms = 1000;
     return MEDIA_OK;
 }
@@ -76,7 +71,7 @@ ReadResult read_frame(FILE *file, int16_t *samples, size_t sample_count, const c
 }
 
 /** @brief 对等时长的两路文件逐帧调用公共接口；输出采样数和媒体时间戳不得发生变化。 */
-MediaResult replay_frames(AudioProcessingHandle *processor, const AudioProcessingConfig &config, int delay_ms,
+MediaResult replay_frames(AudioProcessingHandle *processor, const AudioProcessingConfig &config,
                           FILE *capture_file, FILE *render_file, FILE *output_file)
 {
     std::array<int16_t, 1920> capture = {};
@@ -87,7 +82,7 @@ MediaResult replay_frames(AudioProcessingHandle *processor, const AudioProcessin
     size_t render_count = static_cast<size_t>(frame_samples) * config.pcm.render_channels;
     uint64_t frames = 0;
     AudioProcessingPcmInput reference = {render.data(), frame_samples, config.pcm.sample_rate, config.pcm.render_channels, 0};
-    AudioProcessingCaptureInput input = {{capture.data(), frame_samples, config.pcm.sample_rate, config.pcm.capture_channels, 0}, delay_ms};
+    AudioProcessingCaptureInput input = {{capture.data(), frame_samples, config.pcm.sample_rate, config.pcm.capture_channels, 0}};
     AudioProcessingPcmOutput output = {};
     ReadResult capture_read = ReadResult::Error;
     ReadResult render_read = ReadResult::Error;
@@ -165,15 +160,14 @@ int main(int argc, char **argv)
     File capture(nullptr, std::fclose);
     File render(nullptr, std::fclose);
     File output(nullptr, std::fclose);
-    int delay_ms = 0;
     MediaResult result = MEDIA_ERR;
 
-    if (argc != 9) {
+    if (argc != 8) {
         std::fprintf(stderr, "[ERROR] usage: %s capture.pcm render.pcm output.pcm "
-                     "sample_rate capture_channels render_channels path_delay_ms aec_enabled\n", argv[0]);
+                     "sample_rate capture_channels render_channels aec_enabled\n", argv[0]);
         return EXIT_FAILURE;
     }
-    result = parse_configuration(argv, &config, &delay_ms);
+    result = parse_configuration(argv, &config);
     if (result != MEDIA_OK)
         return EXIT_FAILURE;
     result = audio_processing_create(&config, &created);
@@ -192,7 +186,7 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "[ERROR] cannot create NEW output file %s: %s\n", argv[3], std::strerror(errno));
         return EXIT_FAILURE;
     }
-    result = replay_frames(processor.get(), config, delay_ms, capture.get(), render.get(), output.get());
+    result = replay_frames(processor.get(), config, capture.get(), render.get(), output.get());
     if (result != MEDIA_OK) {
         std::fprintf(stderr, "[ERROR] replay failed: result=%d; output may be partial\n", static_cast<int>(result));
         return EXIT_FAILURE;
