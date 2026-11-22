@@ -6,6 +6,10 @@
 
 #include "duplexOptions.h"
 #include "audioPlayback.h"
+#include "audioProcessing.h"
+#include "duplexDiagnostics.h"
+#include "duplexMonitor.h"
+#include "audioCapture.h"
 
 #include <array>
 #include <atomic>
@@ -24,6 +28,16 @@ struct DuplexRecord {
     uint64_t apm_begin_us = 0;        /* 处理接口调用前的单调时间，不是声卡采样时刻。 */
     uint64_t apm_end_us = 0;          /* 处理接口返回时刻，含分块、锁和算法耗时。 */
     int processing_mode = 0;         /* AudioProcessingMode，区分真正AEC与关闭/无参考直通。 */
+    bool has_diagnostics = false;    /* 仅处理后记录携带诊断；由同一写盘线程归档。 */
+    AudioProcessingDiagnostics diagnostics = {}; /* 自有逐10ms中间音频及指标，不借用处理线程存储。 */
+    AudioProcessingStats processing_stats = {}; /* 包装层计数，不能冒充AEC3内部缓冲事件。 */
+    uint64_t processing_stats_us = 0; /* 包装层计数查询完成时刻，事件只能声明在此时被观测到。 */
+    bool has_capture_timing = false; /* 采集所属线程已完成状态查询，只有原始采集记录归档一次。 */
+    AudioCaptureTiming capture = {}; /* 同一次ALSA状态快照，不由写盘线程访问设备。 */
+    bool processing_cpu_valid = false; /* 当前调用的线程CPU测量有效，不等于整个进程CPU占用。 */
+    uint64_t processing_cpu_us = 0; /* APM包装接口内消耗的线程CPU时间，不含阻塞采集。 */
+    uint64_t queue_depth_on_submit = 0; /* 此记录入队后的诊断队列深度，含本条记录。 */
+    uint64_t queue_high_watermark = 0; /* 同一锁内读取的诊断队列历史最大深度。 */
     uint64_t first_sample_index = 0;  /* 此方向已归档采样的累计起点，单位每声道帧。 */
     uint64_t call_begin_us = 0;       /* read/write 之前的本机单调时钟。 */
     uint64_t call_end_us = 0;         /* read/write 返回时刻，不是硬件采样时刻。 */
@@ -63,6 +77,10 @@ public:
      * @note 必须先停止所有音频生产者；不能与 submit 并发销毁对象。
      */
     MediaResult finish();
+    /** @brief 生产者及写盘线程均结束后读取队列拒收总数，不能换算成实际音频丢帧。 */
+    uint64_t rejectedRecords() const { return rejected_records_; }
+    /** @brief 生产者停止后读取归档队列最高深度。 */
+    uint64_t queueHighWatermark() const { return high_watermark_; }
 
 private:
     /** @brief 顺序写入两个 PCM 文件及共用 CSV，直到关闭且队列排空。 */
@@ -75,6 +93,8 @@ private:
     FILE *render_file_ = NULL;        /* render_reference.pcm，成功交付 ALSA 的前缀。 */
     FILE *processed_file_ = NULL;     /* capture_aec.pcm，单声道；关闭AEC时为选定MIC逐样本直通。 */
     FILE *timeline_file_ = NULL;      /* timing.csv，分别记录调用与播放状态。 */
+    DuplexDiagnostics diagnostics_{}; /* 可选诊断归档，只有唯一写盘线程调用write。 */
+    DuplexMonitor monitor_{};        /* 汇总设备、性能、包装层事件，不访问ALSA或APM内部对象。 */
     std::thread writer_ = {};        /* 唯一写盘线程。 */
     std::atomic<int> result_{MEDIA_OK}; /* 文件错误向音频生产者传播。 */
 
@@ -85,6 +105,8 @@ private:
     size_t head_ = 0;                /* 下一条待消费记录的槽位。 */
     size_t count_ = 0;               /* 当前排队记录数，不含已出队的写盘记录。 */
     bool closing_ = false;           /* 不再接受新记录；已入队的记录仍会排空。 */
+    uint64_t high_watermark_ = 0;     /* queue_mutex_保护，停止生产后可直接读取。 */
+    uint64_t rejected_records_ = 0;   /* 队满拒收记录数；当前策略报错停止，不静默丢音频。 */
 };
 } // namespace rkmedia_test
 #endif

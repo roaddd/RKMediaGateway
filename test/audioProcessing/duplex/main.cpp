@@ -17,9 +17,10 @@ int main(int argc, char **argv)
         result = rkmedia_test::parseOptions(argc, argv, &options);
         if (result != MEDIA_OK) return 1;
         if (options.help) { rkmedia_test::printUsage(); return 0; }
-        std::printf("[INFO] mode=%s aec=%s rate=%d capture_channels=%d playback_channels=%d duration=%ds\n",
+        std::printf("[INFO] mode=%s aec=%s rate=%d capture_channels=%d playback_channels=%d duration=%ds diagnostics=%s\n",
                     rkmedia_test::modeName(options.mode), options.aec_enabled ? "on" : "off", options.sample_rate,
-                    options.capture_channels, options.playback_channels, options.duration_seconds);
+                    options.capture_channels, options.playback_channels, options.duration_seconds,
+                    options.diagnostics ? "on" : "off");
         std::fflush(stdout);
         if (options.validate_only) {
             std::puts("[OK] validation only: no audio devices opened, no output created");

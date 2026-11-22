@@ -78,6 +78,20 @@ extern "C" MediaResult audio_processing_process_capture(AudioProcessingHandle *h
     return guarded_call("capture", [&]() { return handle->processor.processCapture(input, output); });
 }
 
+/** @description: 在C异常隔离边界调用单次采集及诊断，不重复处理输入，不执行文件IO。 */
+extern "C" MediaResult audio_processing_process_capture_diagnostics(AudioProcessingHandle *handle,
+    const AudioProcessingCaptureInput *input, AudioProcessingPcmOutput *output,
+    AudioProcessingDiagnostics *diagnostics)
+{
+    if (!handle || !diagnostics) {
+        LOG_ERROR("audio processing diagnostics: handle/output is NULL");
+        return handle ? MEDIA_ERR_INVALID_PARAM : MEDIA_ERR_NOT_READY;
+    }
+    return guarded_call("capture diagnostics", [&]() {
+        return handle->processor.processCapture(input, output, diagnostics);
+    });
+}
+
 /** @description: 校验句柄后执行开关变更，非法状态通过 MediaResult 返回。 */
 extern "C" MediaResult audio_processing_set_aec_enabled(AudioProcessingHandle *handle, int enabled)
 {

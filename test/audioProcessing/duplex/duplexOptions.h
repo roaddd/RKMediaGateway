@@ -26,6 +26,7 @@ struct DuplexOptions {
     int duration_seconds = 10;          /* 播放/单独采集时长，1～300 秒，不循环补齐素材。 */
     int mic_channel = 0;                /* 从原始采集提取的有效MIC声道，0起始；处理后固定单声道。 */
     bool aec_enabled = false;            /* 默认直通对照，开启后只启用AEC，不启用NS/AGC。 */
+    bool diagnostics = false;           /* 显式导出算法指标及16kHz线性中间输出，不改变NS/AGC设置。 */
     bool validate_only = false;        /* 只校验参数和文件，不打开设备、不创建输出。 */
     bool help = false;                 /* 打印用法后正常退出。 */
 };

@@ -10,10 +10,11 @@
 namespace {
 /** @brief 返回本机单调时间，仅用于缓存有效性与耗时，不能与 RTP PTS 相减。 */
 uint64_t processing_now_us()
-{
+{/*  */
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
 }
+
 }
 
 namespace rkmedia {
@@ -49,7 +50,7 @@ MediaResult AudioProcessor::validateConfig(const AudioProcessingConfig *config)
                   config->aec.reference_timeout_ms);
         return MEDIA_ERR_INVALID_CONFIG;
     }
-    return MEDIA_OK;
+    return AecDiagnostics::validate(*config);
 }
 
 /** @description: 按输入方向检查 PCM 布局、最大长度及 10 ms 整数倍要求。 */
@@ -73,17 +74,24 @@ MediaResult AudioProcessor::initializeBackend()
 {
     webrtc::AudioProcessing::Config settings = {};
     webrtc::ProcessingConfig streams = {};
+    webrtc::AudioProcessingBuilder builder = {};
+    MediaResult diagnostic_result = MEDIA_OK;
     int result = 0;
 
     /* 预先创建 AEC3，关闭时由模块直接直通，避免把“未写 dest”误认为有效结果。 */
     settings.echo_canceller.enabled = true;
     settings.echo_canceller.mobile_mode = false;
+    settings.echo_canceller.export_linear_aec_output = config_.diagnostics_enabled != 0;
     settings.noise_suppression.enabled = false;
     settings.gain_controller1.enabled = false;
     settings.gain_controller2.enabled = false;
     settings.pipeline.multi_channel_capture = config_.pcm.capture_channels > 1;
     settings.pipeline.multi_channel_render = config_.pcm.render_channels > 1;
-    processor_ = webrtc::AudioProcessingBuilder().SetConfig(settings).Create();
+    if (config_.diagnostics_enabled) {
+        diagnostic_result = diagnostics_.attachResidualEchoDetector(builder);
+        if (diagnostic_result != MEDIA_OK) return diagnostic_result;
+    }
+    processor_ = builder.SetConfig(settings).Create();
     if (!processor_) {
         LOG_ERROR("audio processing APM create returned NULL");
         return MEDIA_ERR_NO_MEMORY;
@@ -138,7 +146,8 @@ MediaResult AudioProcessor::finishCapture(const AudioProcessingCaptureInput &inp
  * @param input 完整采集 PCM，不接受外部延迟；output 为调用方自有缓冲。
  * @return MEDIA_OK 输出有效；其他结果均使输出 mode 保持 INVALID。
  */
-MediaResult AudioProcessor::processCapture(const AudioProcessingCaptureInput *input, AudioProcessingPcmOutput *output)
+MediaResult AudioProcessor::processCapture(const AudioProcessingCaptureInput *input, AudioProcessingPcmOutput *output,
+                                          AudioProcessingDiagnostics *diagnostics)
 {
     uint64_t started_us = processing_now_us();
     std::lock_guard<std::mutex> direction(capture_mutex_);
@@ -152,6 +161,7 @@ MediaResult AudioProcessor::processCapture(const AudioProcessingCaptureInput *in
     int error = 0;
     webrtc::StreamConfig format(config_.pcm.sample_rate, config_.pcm.capture_channels);
 
+    if (diagnostics) *diagnostics = {};
     if (output) {
         output->mode = AUDIO_PROCESSING_MODE_INVALID;
         output->samples_per_channel = 0;
@@ -167,6 +177,10 @@ MediaResult AudioProcessor::processCapture(const AudioProcessingCaptureInput *in
         LOG_ERROR("audio processing capture invalid input/output");
         return MEDIA_ERR_INVALID_PARAM;
     }
+    if (diagnostics && !config_.diagnostics_enabled) {
+        LOG_ERROR("audio processing diagnostic capture was not enabled in config");
+        return MEDIA_ERR_INVALID_CONFIG;
+    }
     result = validateFrame(&input->pcm, config_.pcm.capture_channels);
     if (result != MEDIA_OK) return result;
     total = static_cast<size_t>(input->pcm.samples_per_channel) * input->pcm.channels;
@@ -174,6 +188,7 @@ MediaResult AudioProcessor::processCapture(const AudioProcessingCaptureInput *in
         LOG_ERROR("audio processing output capacity=%zu required=%zu", output->capacity_samples, total);
         return MEDIA_ERR_INVALID_PARAM;
     }
+    if (diagnostics) diagnostics->block_count = input->pcm.samples_per_channel / (config_.pcm.sample_rate / 100);
     std::memmove(output->data, input->pcm.data, total * sizeof(int16_t));
     if (!config_.aec.enabled)
         return finishCapture(*input, output, AUDIO_PROCESSING_MODE_BYPASS_DISABLED, started_us);
@@ -197,9 +212,17 @@ MediaResult AudioProcessor::processCapture(const AudioProcessingCaptureInput *in
     for (offset = 0; offset < total; offset += step) {
         error = processor_->ProcessStream(output->data + offset, format, format, output->data + offset);
         if (error != webrtc::AudioProcessing::kNoError) return backendFailure("capture", error);
+        /*
+         * APM接口只提供最近一次ProcessStream产生的10ms线性输出。
+         * 每处理完一块立即复制到diagnostics.blocks，保存本次输入的全部中间结果；
+         * 若等整个循环结束后才读取，将无法补取之前各块的输出。
+         */
+        if (diagnostics) diagnostics_.copyLinearBlock(*processor_, offset / step, *diagnostics);
     }
+    if (diagnostics) diagnostics_.sampleMetrics(*processor_, *diagnostics);
     return finishCapture(*input, output, AUDIO_PROCESSING_MODE_AEC, started_us);
 }
+
 
 /**
  * @description: 播放方向及时、同步分析参考；不在内部等待下一次 MIC 输入。
@@ -291,6 +314,7 @@ MediaResult AudioProcessor::resetBackend()
 {
     int error = processor_->Initialize();
     std::lock_guard<std::mutex> state(state_mutex_);
+    diagnostics_.reset();
     clearReferenceLocked();
     reset_pending_ = false;
     render_active_ = false;

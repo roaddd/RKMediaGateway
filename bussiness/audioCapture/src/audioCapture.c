@@ -180,6 +180,10 @@ static int audio_capture_validate_config(const AudioCaptureConfig *config) {
         LOG_ERROR("audio_capture_validate_config failed: config is NULL");
         return -1;
     }
+    if (config->timestamps_enabled != 0 && config->timestamps_enabled != 1) {
+        LOG_ERROR("audio capture invalid timestamps_enabled=%d", config->timestamps_enabled);
+        return -1;
+    }
     if (!config->device_name || config->device_name[0] == '\0') {
         LOG_ERROR("audio_capture_validate_config failed: device_name is empty");
         return -1;
@@ -359,6 +363,8 @@ int audio_capture_init(AudioCaptureCtx *ctx, const AudioCaptureConfig *config) {
         snd_pcm_t *pcm = NULL;
         snd_pcm_hw_params_t *hw_params = NULL;
         snd_pcm_sw_params_t *sw_params = NULL;
+        snd_pcm_tstamp_t timestamp_mode = SND_PCM_TSTAMP_NONE;
+        snd_pcm_tstamp_type_t timestamp_type = SND_PCM_TSTAMP_TYPE_GETTIMEOFDAY;
         snd_pcm_uframes_t period_frames = (snd_pcm_uframes_t)requested_config.period_frames;
         snd_pcm_uframes_t buffer_frames = (snd_pcm_uframes_t)requested_config.period_frames *
                                           (snd_pcm_uframes_t)requested_config.buffer_periods;
@@ -434,6 +440,7 @@ int audio_capture_init(AudioCaptureCtx *ctx, const AudioCaptureConfig *config) {
 
         ctx->config.sample_rate = (int)rate;
         ctx->config.period_frames = (int)period_frames;
+        ctx->buffer_frames = (uint64_t)buffer_frames;
 
         /*
          * 4. 按“实际 period × 声道数 × 每 sample 字节数”分配用户态缓存。
@@ -456,6 +463,13 @@ int audio_capture_init(AudioCaptureCtx *ctx, const AudioCaptureConfig *config) {
         snd_pcm_sw_params_alloca(&sw_params);
         ret = snd_pcm_sw_params_current(pcm, sw_params);
         if (ret < 0) goto alsa_failed;
+        /* 仅显式诊断请求启用状态时钟；不把默认NONE或未知时钟的数值冒充MONOTONIC。 */
+        if (requested_config.timestamps_enabled) {
+            ret = snd_pcm_sw_params_set_tstamp_mode(pcm, sw_params, SND_PCM_TSTAMP_ENABLE);
+            if (ret < 0) goto alsa_failed;
+            ret = snd_pcm_sw_params_set_tstamp_type(pcm, sw_params, SND_PCM_TSTAMP_TYPE_MONOTONIC);
+            if (ret < 0) goto alsa_failed;
+        }
         /*
          * capture 的 start_threshold 表示自动启动门槛：readi() 请求的帧数达到
          * 该值时，PCM 可从 PREPARED 自动进入 RUNNING。设为 1 表示任何有效读取
@@ -474,6 +488,20 @@ int audio_capture_init(AudioCaptureCtx *ctx, const AudioCaptureConfig *config) {
         /* 应用软件运行策略。sw_params 不会重新分配前面的 ALSA 环形缓冲区。 */
         ret = snd_pcm_sw_params(pcm, sw_params);
         if (ret < 0) goto alsa_failed;
+        if (requested_config.timestamps_enabled) {
+            /* 回读确认实际时钟，不能仅凭setter成功就把未知时钟声明为MONOTONIC。 */
+            ret = snd_pcm_sw_params_current(pcm, sw_params);
+            if (ret < 0) goto alsa_failed;
+            ret = snd_pcm_sw_params_get_tstamp_mode(sw_params, &timestamp_mode);
+            if (ret < 0) goto alsa_failed;
+            ret = snd_pcm_sw_params_get_tstamp_type(sw_params, &timestamp_type);
+            if (ret < 0) goto alsa_failed;
+            if (timestamp_mode != SND_PCM_TSTAMP_ENABLE || timestamp_type != SND_PCM_TSTAMP_TYPE_MONOTONIC) {
+                LOG_ERROR("audio capture MONOTONIC timestamp setting was not honored");
+                ret = -EINVAL;
+                goto alsa_failed;
+            }
+        }
 
         /*
          * 6. 将 PCM 置为 PREPARED。第一次满足 start_threshold 的 readi() 会使其
@@ -596,6 +624,66 @@ int audio_capture_read_frame(AudioCaptureCtx *ctx, AudioCaptureFrame *frame) {
                         (uint64_t)ctx->config.sample_rate;
     ctx->pts_frames += (uint64_t)frames_read;
     return 0;
+}
+
+/** @description: 所属采集线程只读查询设备状态；不恢复XRUN，不修改采集PTS。 */
+MediaResult audio_capture_get_timing(const AudioCaptureCtx *ctx, AudioCaptureTiming *timing) {
+    snd_pcm_status_t *status = NULL;
+    snd_pcm_state_t state = SND_PCM_STATE_OPEN;
+    snd_htimestamp_t timestamp = {0};
+    struct timespec clock_time = {0};
+    int ret = 0;
+
+    if (!timing) {
+        LOG_ERROR("audio capture get timing: output is NULL");
+        return MEDIA_ERR_INVALID_PARAM;
+    }
+    memset(timing, 0, sizeof(*timing));
+    if (!ctx || !ctx->initialized || !ctx->pcm_handle || ctx->config.sample_rate <= 0) {
+        LOG_ERROR("audio capture get timing: not initialized");
+        return MEDIA_ERR_NOT_READY;
+    }
+    if (clock_gettime(CLOCK_MONOTONIC, &clock_time) != 0) {
+        LOG_ERROR("audio capture get timing: clock failed: %s", strerror(errno));
+        return MEDIA_ERR;
+    }
+    timing->query_begin_us = (uint64_t)clock_time.tv_sec * 1000000ULL + clock_time.tv_nsec / 1000;
+    snd_pcm_status_alloca(&status);
+    ret = snd_pcm_status((snd_pcm_t *)ctx->pcm_handle, status);
+    if (ret < 0) {
+        LOG_ERROR("audio capture get timing: PCM status failed: %s", snd_strerror(ret));
+        return MEDIA_ERR;
+    }
+    if (clock_gettime(CLOCK_MONOTONIC, &clock_time) != 0) {
+        LOG_ERROR("audio capture get timing: clock failed: %s", strerror(errno));
+        return MEDIA_ERR;
+    }
+    timing->query_end_us = (uint64_t)clock_time.tv_sec * 1000000ULL + clock_time.tv_nsec / 1000;
+    state = snd_pcm_status_get_state(status);
+    switch (state) {
+    case SND_PCM_STATE_PREPARED: timing->state = AUDIO_CAPTURE_PCM_PREPARED; break;
+    case SND_PCM_STATE_RUNNING: timing->state = AUDIO_CAPTURE_PCM_RUNNING; break;
+    case SND_PCM_STATE_XRUN: timing->state = AUDIO_CAPTURE_PCM_XRUN; break;
+    case SND_PCM_STATE_SUSPENDED: timing->state = AUDIO_CAPTURE_PCM_SUSPENDED; break;
+    case SND_PCM_STATE_DRAINING: timing->state = AUDIO_CAPTURE_PCM_DRAINING; break;
+    default: timing->state = AUDIO_CAPTURE_PCM_OTHER; break;
+    }
+    /* 此处是查询时刻仍在驱动中的延迟，不是刚返回给应用的整帧ADC年龄。 */
+    timing->delay_frames = (int64_t)snd_pcm_status_get_delay(status);
+    timing->delay_valid = state == SND_PCM_STATE_RUNNING && timing->delay_frames >= 0 &&
+                          timing->delay_frames <= INT64_MAX / 1000000;
+    if (timing->delay_valid)
+        timing->delay_us = timing->delay_frames * 1000000 / ctx->config.sample_rate;
+    timing->available_frames = (uint64_t)snd_pcm_status_get_avail(status);
+    timing->buffer_frames = ctx->buffer_frames;
+    timing->xruns = audio_capture_get_xrun_count(ctx);
+    snd_pcm_status_get_htstamp(status, &timestamp);
+    timing->timestamp_valid = ctx->config.timestamps_enabled && state == SND_PCM_STATE_RUNNING &&
+        timestamp.tv_sec >= 0 && timestamp.tv_nsec >= 0 && timestamp.tv_nsec < 1000000000 &&
+        (timestamp.tv_sec != 0 || timestamp.tv_nsec != 0);
+    if (timing->timestamp_valid)
+        timing->status_timestamp_us = (uint64_t)timestamp.tv_sec * 1000000ULL + timestamp.tv_nsec / 1000;
+    return MEDIA_OK;
 }
 
 /* 调试线程可与采集线程并发读取，使用 relaxed 即可保证计数值本身不发生数据竞争。 */

@@ -5,6 +5,7 @@
 #ifndef RKMEDIA_AUDIO_PROCESSOR_INTERNAL_H
 #define RKMEDIA_AUDIO_PROCESSOR_INTERNAL_H
 #include "audioProcessing.h"
+#include "debug/aecDiagnostics.h"
 #include <api/audio/audio_processing.h>
 #include <array>
 #include <mutex>
@@ -20,7 +21,8 @@ public:
     /** @brief 同步分析参考，不等采集到来；返回后不再借用输入。 */
     MediaResult submitRender(const AudioProcessingPcmInput *input);
     /** @brief 内部估计延迟并处理采集，输出归调用方所有。 */
-    MediaResult processCapture(const AudioProcessingCaptureInput *input, AudioProcessingPcmOutput *output);
+    MediaResult processCapture(const AudioProcessingCaptureInput *input, AudioProcessingPcmOutput *output,
+                               AudioProcessingDiagnostics *diagnostics = nullptr);
     /** @brief 等待两方向调用结束后，排他切换开关并复位。 */
     MediaResult setAecEnabled(int enabled);
     /** @brief 排他清除历史，累计统计保留。 */
@@ -54,6 +56,7 @@ private:
     AudioProcessingConfig config_ = {};  /* enabled 仅由排他控制修改，其余配置初始化后不变。 */
     bool initialized_ = false;           /* 在排他门禁内修改，共享门禁内读取。 */
     std::array<int16_t, 960> render_scratch_{}; /* 48k 双声道单个10ms副本，防止APM修改播放数据。 */
+    AecDiagnostics diagnostics_{};      /* APM诊断细节；调用沿用采集锁/门禁，不拥有设备或文件。 */
 
     /* 状态锁最后获取；不持它等待门禁或执行算法。 */
     mutable std::mutex state_mutex_{};   /* 保护下列参考有效性与全部统计。 */

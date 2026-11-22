@@ -20,6 +20,7 @@ DuplexRecorder::~DuplexRecorder()
 MediaResult DuplexRecorder::open(const DuplexOptions &options)
 {
     std::string directory = options.output_dir;
+    MediaResult diagnostic_result = MEDIA_OK;
 
     if (mkdir(directory.c_str(), 0700) != 0) {
         std::fprintf(stderr, "[ERROR] create new output directory failed: %s\n", std::strerror(errno));
@@ -44,6 +45,12 @@ MediaResult DuplexRecorder::open(const DuplexOptions &options)
         result_.store(MEDIA_ERR);
         return MEDIA_ERR;
     }
+    if (options.diagnostics) {
+        diagnostic_result = diagnostics_.open(directory);
+        if (diagnostic_result != MEDIA_OK) { result_.store(diagnostic_result); return diagnostic_result; }
+        diagnostic_result = monitor_.open(directory);
+        if (diagnostic_result != MEDIA_OK) { result_.store(diagnostic_result); return diagnostic_result; }
+    }
     queue_.resize(256);
     writer_ = std::thread(&DuplexRecorder::workerMain, this);
     return MEDIA_OK;
@@ -51,6 +58,7 @@ MediaResult DuplexRecorder::open(const DuplexOptions &options)
 
 MediaResult DuplexRecorder::submit(const DuplexRecord &record)
 {
+    size_t slot_index = 0;
     std::lock_guard<std::mutex> lock(queue_mutex_);
 
     if (result_.load() != MEDIA_OK) {
@@ -63,12 +71,17 @@ MediaResult DuplexRecorder::submit(const DuplexRecord &record)
         return MEDIA_ERR_INVALID_PARAM;
     }
     if (count_ == queue_.size()) {
+        ++rejected_records_;
         std::fprintf(stderr, "[ERROR] recording queue full; storage cannot keep up, baseline invalid\n");
         result_.store(MEDIA_ERR_FULL);
         return MEDIA_ERR_FULL;
     }
-    queue_[(head_ + count_) % queue_.size()] = record;
+    slot_index = (head_ + count_) % queue_.size();
+    queue_[slot_index] = record;
     ++count_;
+    high_watermark_ = std::max(high_watermark_, static_cast<uint64_t>(count_));
+    queue_[slot_index].queue_depth_on_submit = count_;
+    queue_[slot_index].queue_high_watermark = high_watermark_;
     available_.notify_one();
     return MEDIA_OK;
 }
@@ -145,7 +158,8 @@ MediaResult DuplexRecorder::writeRecord(const DuplexRecord &record)
         std::fprintf(stderr, "[ERROR] write timing CSV failed\n");
         return MEDIA_ERR;
     }
-    return MEDIA_OK;
+    if (monitor_.write(record) != MEDIA_OK) return MEDIA_ERR;
+    return diagnostics_.write(record);
 }
 
 MediaResult DuplexRecorder::finish()
@@ -153,11 +167,16 @@ MediaResult DuplexRecorder::finish()
     std::unique_lock<std::mutex> lock(queue_mutex_);
     FILE **files[4] = {&capture_file_, &render_file_, &timeline_file_, &processed_file_};
     size_t index = 0;
+    MediaResult diagnostic_result = MEDIA_OK;
 
     closing_ = true;
     available_.notify_one();
     lock.unlock();
     if (writer_.joinable()) writer_.join();
+    diagnostic_result = diagnostics_.close();
+    if (diagnostic_result != MEDIA_OK) result_.store(diagnostic_result);
+    diagnostic_result = monitor_.close();
+    if (diagnostic_result != MEDIA_OK) result_.store(diagnostic_result);
     for (; index < 4; ++index) {
         if (*files[index] != NULL) {
             if (std::fclose(*files[index]) != 0) {

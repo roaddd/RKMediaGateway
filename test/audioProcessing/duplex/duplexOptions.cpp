@@ -81,6 +81,7 @@ void printUsage()
     std::puts("audio_processing_duplex_test --output-dir NEW_DIR [options]\n"
               "  --mode duplex|capture|playback     default duplex\n"
               "  --aec on|off                     default off; AEC3 internal delay estimator\n"
+              "  --diagnostics                    export AEC metrics and 16kHz mono float linear output\n"
               "  --mic-channel N                  0-based valid MIC channel, default 0; output mono\n"
               "  --input FILE                      raw interleaved S16_LE; required for playback\n"
               "  --duration SECONDS                1..300, default 10; no file looping\n"
@@ -94,6 +95,7 @@ void printUsage()
               "20ms period, 4 buffer periods, playback starts at 2 periods.\n"
               "Duplex captures until playback drain + 200ms. Configure mixer routes first.\n"
               "Reference means ALSA-accepted PCM, NOT verified physical speaker output.");
+    std::puts("Diagnostics require the patched APM 2.1 SDK/runtime; validation-only does not initialize APM.");
 }
 
 /** @brief 配置、摘要和终端使用同一模式名称。 */
@@ -127,6 +129,7 @@ MediaResult parseOptions(int argc, char **argv, DuplexOptions *options)
         }
         if (key == "--help") { options->help = true; continue; }
         if (key == "--validate-only") { options->validate_only = true; continue; }
+        if (key == "--diagnostics") { options->diagnostics = true; continue; }
         if (index + 1 >= argc) {
             std::fprintf(stderr, "[ERROR] missing option value: %s\n", key.c_str());
             return MEDIA_ERR_INVALID_PARAM;
@@ -162,8 +165,8 @@ MediaResult parseOptions(int argc, char **argv, DuplexOptions *options)
     }
     if (options->help) return MEDIA_OK;
     if (options->mic_channel >= options->capture_channels ||
-        (options->mode == DuplexMode::Playback && options->aec_enabled)) {
-        std::fprintf(stderr, "[ERROR] invalid MIC channel or AEC enabled without capture\n");
+        (options->mode == DuplexMode::Playback && (options->aec_enabled || options->diagnostics))) {
+        std::fprintf(stderr, "[ERROR] invalid MIC channel or AEC/diagnostics requested without capture\n");
         return MEDIA_ERR_INVALID_PARAM;
     }
     if (options->sample_rate != 8000 && options->sample_rate != 16000 &&

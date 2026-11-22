@@ -501,3 +501,196 @@ ffplay -nodisp -autoexit -f s16le -ar 48000 -ac 1 aec_on_01/capture_aec.pcm
 本轮通过公开C接口确认“旧实现等待采集导致参考处理计数仍为0”的失败，再改为立即处理；CLI先确认旧程序拒绝 `--aec`，再补实现。真实APM宿主契约、回放和ALSA null测试通过，RK3568交叉构建通过。自动化不访问物理声卡，不代表声学效果、实际实时预算或长期时钟漂移已验收。
 
 验证明细：11组公开C接口测试（含16种格式组合、合成80ms线性回声衰减、录放与控制并发），6项离线文件回归，播放时序null测试，以及8项CLI测试全部通过。ASan/UBSan构建下同样通过4个CTest测试项（第三方APM本体未插桩）。ARM64交叉程序另在QEMU 7.2下运行公开C接口测试通过；模拟器结果不能替代开发板实时性能和音箱效果测试。全部验证使用编译服务器独立临时源码镜像，没有覆盖服务器项目工作区或在设备上播放/录音。
+
+## 9. AEC 可观测性与可重复排查（2026-11-20）
+
+本节不调整抑制强度、NS、AGC或外部延迟，也没有接入正式网关。先固定素材、声道、音量和位置，通过 `--diagnostics` 记录算法过程，再用同一批证据区分录放错误、线性相减和后续抑制造成的变化。诊断默认关闭。
+
+### 9.1 从独立APM维护源码准备诊断SDK
+
+真实 APM 2.1 测试发现：`AudioProcessing::Config::echo_canceller.export_linear_aec_output` 只创建输出缓冲，没有把开关传入内部 `EchoCanceller3Config::filter.export_linear_aec_output`。直接开启会在 `BlockFramer::InsertBlockAndExtractSubFrame` 崩溃。现已在独立APM源码中同步单/多声道开关，并加入运行期能力标记和内置残余回声检测器安装入口；没有调整滤波器、延迟或抑制参数。
+
+源码、维护修改和SDK构建脚本统一归APM工程所有，网关不再保存patch或修改第三方源码。维护版本如下：
+
+| 项目 | 固定值 |
+|---|---|
+| 上游来源 | <https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing> |
+| 上游基线 | `846fe90a289f58b7c9303a635142aa2c7caa93e5`（v2.1） |
+| 本地维护分支 | `rkmgw/apm-2.1-diagnostics` |
+| 当前维护提交 | `141d9b45a542db582a6d4c743568eae477453102` |
+| SDK构建脚本 | **APM源码工程**中的 `rkmgw/build_diagnostic_sdk.sh` |
+
+维护分支目前只在编译服务器本地APM仓库中，未推送到远端；不能从官方地址直接检出这个本地维护提交。其他机器应先取得该维护源码版本；不是任意“最新代码”或未经修改的官方v2.1。来源与迁移记录见 [APM源码选型文档](../../../../bussiness/audioProcessing/doc/设计/01_APM源码选型与实施验证过程.md)。
+
+构建脚本直接编译当前维护源码，要求跟踪文件已提交且干净，不拉取或应用补丁，不覆盖已有SDK。工作目录和SDK目录必须是源码树之外互不嵌套的新目录。先配置原有Meson、Ninja、工具链环境；以下全部是可替换的通用路径示例：
+
+```sh
+cd /opt/source/RKMediaGateway
+export APM_WORK_ROOT=/opt/source/webRTC-APM
+export APM_SOURCE="$APM_WORK_ROOT/sources/webrtc-audio-processing-2.1"
+export MESON_PYTHON="$APM_WORK_ROOT/tools/python-3.11.10/bin/python3"
+export PYTHONPATH="$APM_WORK_ROOT/tools/meson-0.63.3"
+export PATH="$APM_WORK_ROOT/tools/ninja-1.11.1.1/ninja/data/bin:$PATH"
+export APM_DIAG_SDK=/opt/build/webrtc-apm-diagnostics-sdk
+
+# 工作目录和SDK目录都必须不存在；CROSS_FILE须为已验证的RK3568交叉编译配置。
+export CROSS_FILE="$APM_WORK_ROOT/build/rk3568-cross.ini"
+git -C "$APM_SOURCE" rev-parse HEAD
+# 应为上述维护提交；新版本必须先完成验证并更新依赖记录。
+bash "$APM_SOURCE/rkmgw/build_diagnostic_sdk.sh" \
+  /opt/build/apm-diagnostics-work "$APM_DIAG_SDK" "$CROSS_FILE"
+```
+
+宿主验证时省略最后的 `CROSS_FILE` 参数，并选不同的新目录；不要混用宿主和ARM64 SDK。脚本使用已下载的 Abseil，禁止联网下载。交叉构建所需工具链宿主库路径仍按项目原构建环境设置 `LD_LIBRARY_PATH`。
+
+输出的 `VERSION.txt` 记录实际APM维护提交；`linear_export.sha256` 与实际 `.so.1` 绑定。脚本确认库同时导出线性能力标记和检测器安装入口。网关CMake保留hash校验，运行时保留实际加载库的能力检查，防止 `LD_LIBRARY_PATH` 加载同SONAME旧库。未修复SDK仍可运行不带诊断的原功能；请求诊断则明确失败，不自动降级或冒险打开开关。**只更新程序或只复制标记文件都不够。**
+
+用新 SDK 构建独立测试，以下从项目根目录开始：
+
+```sh
+export PROJECT_ROOT="$PWD"
+mkdir -p build/audio-diagnostics
+cd build/audio-diagnostics
+cmake "$PROJECT_ROOT/test/audioProcessing" \
+  -DBUILD_TARGET=all -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE="$PROJECT_ROOT/build/rk3568.cmake" \
+  -DRKMGW_APM_ROOT="$APM_DIAG_SDK"
+cmake --build . -- -j4
+```
+
+部署时将新测试程序和对应 SDK 的 `lib/libwebrtc-audio-processing-2.so.1` 一起复制到设备专用测试目录。`linear_export.sha256` 用于编译期能力核验，不必放到板端；运行库必须与编译产物配套。不要覆盖系统音频库或把第三方库提交到 Git。
+
+### 9.2 设备执行：先预检，再录制三类场景
+
+设备专用目录中准备已验证的人声、静音素材；停止其他占用声卡的程序，显式配置并回读 Mixer。保持音箱/MIC位置及音量固定，不把手机近端声音混入开发板播放参考。
+
+```sh
+export LD_LIBRARY_PATH="$PWD:${LD_LIBRARY_PATH:-}"
+./audio_processing_duplex_test --help
+./audio_processing_duplex_test --mode duplex --aec on --diagnostics --mic-channel 0 \
+  --input speech_zh_48k_stereo_30s_gain12db.pcm --duration 30 \
+  --output-dir diagnostic_preflight_01 --validate-only
+test_ret=$?
+echo "preflight_exit=$test_ret"
+```
+
+预检只校验CLI/素材，不打开声卡，也不初始化APM；因此运行库诊断能力仍由实际启动时检查。以下是双讲的一轮完整命令，结果目录均须不存在：
+
+```sh
+./audio_processing_duplex_test --mode duplex --aec off --diagnostics --mic-channel 0 \
+  --input speech_zh_48k_stereo_30s_gain12db.pcm --duration 30 \
+  --output-dir diagnostic_doubletalk_off_01 >diagnostic_doubletalk_off_01.console.log 2>&1
+test_ret=$?
+echo "off_exit=$test_ret"
+cat diagnostic_doubletalk_off_01/summary.txt
+
+./audio_processing_duplex_test --mode duplex --aec on --diagnostics --mic-channel 0 \
+  --input speech_zh_48k_stereo_30s_gain12db.pcm --duration 30 \
+  --output-dir diagnostic_doubletalk_on_01 >diagnostic_doubletalk_on_01.console.log 2>&1
+test_ret=$?
+echo "on_exit=$test_ret"
+cat diagnostic_doubletalk_on_01/summary.txt
+```
+
+双讲：前5秒只播放远端人声；约5～25秒你在MIC旁正常说话；最后5秒停止说话。两轮保持距离、音量和近端内容尽量一致，记下实际开始/停止时刻，不用总RMS下降代替近端清晰度。音乐为补充测试，人声与音乐的结论分别记录。
+
+- 远端单讲：使用同一人声素材，全程不在MIC旁说话，目录改为 `diagnostic_far_*`。
+- 近端单讲：`--input` 换成 `silence_48k_stereo_30s.pcm`，在MIC旁说话，目录改为 `diagnostic_near_*`。静音参考仍须持续提交，不能用无参考旁路替代。
+- 若是排查已复现问题，先只重测对应场景，不需要每轮重做全部基线。每次只改一个因素。
+
+通过运行门槛：退出码、result、interrupted、两方向XRUN、processing_errors均为0。开启组应实际进入AEC。启动收敛、近端吞音、双讲恢复仍需分别听音，结果码0不是声学效果合格。
+
+### 9.3 新增证据及格式
+
+| 文件 | 口径 |
+|---|---|
+| `capture_linear_16k.f32le` | 16kHz、单声道、归一化float32小端；只写实际有效10ms块，不是S16，也不是48kHz |
+| `aec_blocks.csv` | 每10ms一行；记录原采集采样索引、PTS、所属20ms接口调用区间、线性块有效性及16kHz文件位置 |
+| `aec_metrics.csv` | 约每秒一行；含观测单调时间、底层快照时间、delay、ERL、ERLE及底层可能不提供的指标 |
+
+原始MIC、参考和最终输出仍然保留。关闭AEC或无参考时，线性块记 `valid=0`、文件位置 `N/A`，不伪造静音。指标缺失写 `N/A`；`sampled_us` 是查询时间，不是声卡采样时刻。指标可能尚未收敛或该版本不提供，不能强求每一项都有数值。
+
+诊断复制进入原有固定256槽队列，由同一写盘线程执行IO；队满或写盘失败使实验失败，不丢诊断后继续报成功。额外复制和算法导出存在开销，仍需看板端处理时间，不能以模拟器代替实时预算。块关联不等于逐样本声学对齐；中间输出还存在算法滤波延迟和带宽差异。
+
+### 9.4 本机／虚拟机分析与试听
+
+把整个结果目录和外部 console 日志取回，在项目根目录执行；只需 Python 3.6+ 标准库，不访问声卡、不修改原文件：
+
+```sh
+python3 test/audioProcessing/duplex/analyze_diagnostics.py \
+  diagnostic_doubletalk_on_01 --output-dir diagnostic_doubletalk_on_01_analysis
+```
+
+参数中的输入路径改成实际结果目录。输出目录必须不存在，复测换新后缀。打开 `report.html` 查看三路电平包络和指标表；`timeline.csv` 按采集块关联原始／线性／最终电平及此前最近的指标。指标列是低频保持值，不是每20ms新测量，必须一起检查 `metrics_timestamp_us`、`native_sampled_us`。
+
+- `raw_mic.wav`：选定MIC单声道，原配置采样率。
+- `processed_mic.wav`：最终单声道，原配置采样率。
+- `linear_16k.wav`：16kHz线性结果的S16试听版，只有限幅量化，没有归一化；仅全部块有效且连续时生成。有缺口时不拼接成貌似连续的录音。
+
+用电脑耳机、相同播放音量比较，不在设备音箱回放测试录音。原始／最终与16kHz线性结果带宽不同，不能用逐样本相减判断损伤；线性试听不是最终产品音质。
+
+排查分支：原始就断续先查录放；线性阶段近端已受损先查参考及滤波；线性阶段正常但最终近端断续，再查残余回声抑制。上述都只是缩小范围，不仅凭RMS或单个ERLE值直接判根因。
+
+### 9.5 本轮自动化边界
+
+新增测试仍只跨公开C接口及CLI／结果文件：诊断关闭与旁路有效性、逐10ms线性取出、复位不泄漏旧快照、无设备预检、缺失数据N/A、线性映射与跨采样率、旧结果保护。旧运行库即使被LD_LIBRARY_PATH优先加载，也应在声卡初始化前明确拒绝诊断。
+
+本轮已在编译服务器独立镜像完成真实APM宿主回归、ASan/UBSan包装层回归、RK3568交叉构建及ARM64模拟器公开接口回归。未对第三方APM本体做全量sanitizer插桩，未启动开发板播放或录音，正式网关和算法抑制参数未修改。
+
+### 9.6 分层监控与新增数据（2026-11-22）
+
+仍使用第9.2节的 `--diagnostics` 命令，不需要开启新的常驻服务，也没有修改AEC算法参数。三个监控类别是报告视角，不表示都放在算法模块中：
+
+- `audioProcessing/src/debug/AecDiagnostics`：只负责运行库能力、逐10ms线性输出和APM指标；借用当前APM实例，沿用原有采集锁/生命周期门禁，不拥有声卡、不执行文件IO、不另建线程。
+- `audioCapture` 中的 `audio_capture_get_timing()`：采集所属线程在read调用外读取一次ALSA状态；`AudioPlayback::getTiming()`继续由播放所属线程读取。两者都把副本交给汇总层，不从写盘线程访问PCM句柄。
+- `duplexMonitor`：现有唯一写盘线程汇总设备、性能及包装层事件；不新增业务层全局监控模块。待正式网关也消费这些观测时，再提取公共汇总实现。
+
+新增文件：
+
+| 文件 | 含义与有效性 |
+|---|---|
+| `capture_timing.csv` | 每个原始采集period一条：状态查询区间、PCM状态、驱动delay/avail、最终buffer容量、状态时间戳及累计XRUN |
+| `performance.csv` | 约每秒一条：诊断队列入队深度/高水位、一次包装处理的墙钟/线程CPU耗时，以及实际查询区间内的进程CPU占用 |
+| `audio_events.csv` | 已观测到的采集/播放XRUN恢复、包装层参考超时、reset及处理错误计数变化；时间是观测时刻，不保证是事件实际发生时刻 |
+
+开启诊断时，工具显式请求采集侧ALSA `TSTAMP_ENABLE + MONOTONIC`，并回读确认。设备不支持该设置会明确初始化失败，不暗中把其他时钟声明成MONOTONIC。关闭诊断时保留原来的时间戳策略。
+
+必须区分三个时间概念：
+
+1. `capture_pts_us` 是现有采样计数推导的媒体PTS。
+2. `query_begin_us/query_end_us` 是应用查询调用的CLOCK_MONOTONIC区间。
+3. `status_timestamp_us` 是ALSA状态更新时间；只有独立valid标志有效时才使用，**不是承诺精确的ADC首样本时间戳**。
+
+采集 `delay_us` 是查询时刻设备报告的延迟；刚读出的MIC块已不在该队列里，不能把这个值直接当作MIC块进入APM前的全部等待时间，更不能直接配置为AEC完整路径延迟。PCM非RUNNING、负值或无法安全换算时保留无效状态。
+
+性能口径：
+
+- `processing_wall_us` 包含这次APM包装调用的等待和处理；`processing_cpu_us` 是相应采集线程CPU计时，不包含阻塞read。二者不同，不能用一个替代另一个。
+- `process_cpu_one_core_percent` 是整个测试进程的区间CPU占用，按一核100%计，多线程时允许超过100%，不等于AEC CPU或整机CPU。第一次没有差分基线时写N/A，实际采样时间另见 `process_cpu_query_us`。
+- `queue_depth_on_submit` 是该记录入队后的归档队列深度，含本条记录；不是ALSA队列、APM内部render队列或对讲网络缓冲。
+- 队满时仍明确报错停止，不静默丢弃。`summary.txt` 新增高水位和拒收记录数；拒收记录不等于实际音频帧数，XRUN也不能换算成确切丢帧数。
+
+`analyze_diagnostics.py` 命令不变，新增字段合入 `timeline.csv`。设备状态按采集索引精确关联；低频CPU/队列值保留观测来源时刻，不把保持值伪装成每帧新测量；单次线程CPU耗时只填写在对应处理记录。旧版结果缺少这些文件时显示N/A，仍可分析已有PCM。
+
+**暂不提供假的内部指标：**AEC3内部Render Buffer Events尚无稳定的公开观测，标为不可用；Convergence只观察延迟/ERLE的变化，不自动声明已收敛。包装层超时/reset与底层缓冲事件不是一回事。还没有写入队列的失败记录可能只在console和summary保留错误，不应要求事件CSV覆盖所有错误。
+
+本轮增加了经真实ALSA file/FIFO按20ms供给PCM的宿主CLI测试，验证CPU差分和设备快照，不打开物理声卡；这不是板端实时性或AEC声学效果验收。
+
+### 9.7 启用残余回声检测分数（2026-11-22）
+
+此前 `residual_echo_likelihood` 保留为可选字段，但未安装检测器，显示N/A。本次在 `diagnostics_enabled=1` 时显式安装上游内置 `ResidualEchoDetector`，由同一个APM管理其生命周期和录放分析；普通模式不创建它。检测器只分析，不改变PCM、抑制参数或NS/AGC设置；诊断存在额外CPU开销，需要用现有性能观测评估。
+
+固定2.1 SDK没有公开内置检测器的创建入口，因此在独立APM维护源码中增加安装入口。入口只给当前builder安装内置检测器，引用计数与创建/销毁都由同一SDK和APM管理；不把私有检测器头文件复制进业务模块，也不在项目中重写评分算法。
+
+两处修改及 `rkmgw/build_diagnostic_sdk.sh` 现已一起纳入APM维护提交，网关不再保存或应用两个patch。按第9.1节从维护源码直接构建到**全新工作目录和SDK目录**，重新编译程序，并将对应新库一起部署。只有上一版线性修复的SDK不够；缺少安装入口时初始化明确报不支持，不继续给出N/A假装检测器已启用。未开启诊断的原模式仍可使用原SDK。
+
+命令仍是 `--aec on --diagnostics`，没有额外算法强度参数。成功创建处理实例后，summary显示 `residual_echo_detector=enabled_diagnostics_only`；真实执行AEC时，约每秒把检测器的有限分数写入 `aec_metrics.csv` 的 `residual_echo_likelihood`，分析报告和 `timeline.csv` 原样保留。AEC关闭或没有参考而旁路时仍显示N/A，不能把这些时段当成有效消回声结果；reset清除旧诊断快照。
+
+解释方法：
+
+- 分数通常在0～1，越高表示检测器越怀疑处理后信号仍存在与参考相关的回声。它不是音量、不是dB，0.8也不表示剩余80%回声。
+- 先在参考确实有声音、采集有效、没有XRUN的远端单讲中看稳定后的趋势。检测器有预热过程，开始时低分或0不等于已无回声。
+- 持续高分、录音中可辨的残余回声以及ERLE变化一起出现，才构成进一步排查的线索；不定义未经场景验证的通用阈值，更不自动宣称“回声过大”。
+- 双讲、音乐、底噪和低电平会影响统计判断；低分也不能证明近端没有被误伤。近端清晰度仍须单独试听。
+
+本次公开接口测试先确认旧实现的分数无效而失败，再验证内置检测器能提供有限分数，以及reset/无参考/关闭模式不会泄漏旧分数。自动化只验证接入和观测契约，不代替实际声学评分校准。

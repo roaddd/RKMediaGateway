@@ -26,7 +26,7 @@ target_include_directories(audio_duplex_playback SYSTEM PRIVATE
 target_compile_options(audio_duplex_playback PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(audio_duplex_playback PUBLIC "${ALSA_LIBRARY}")
 
-add_executable(audio_processing_duplex_test main.cpp duplexOptions.cpp duplexRecorder.cpp duplexSession.cpp
+add_executable(audio_processing_duplex_test main.cpp duplexOptions.cpp duplexRecorder.cpp duplexDiagnostics.cpp duplexMonitor.cpp duplexSession.cpp
     "${RKMGW_DUPLEX_ROOT}/bussiness/audioCapture/src/audioCapture.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../audio_processing_test_logger.cpp")
 target_include_directories(audio_processing_duplex_test PRIVATE
@@ -50,5 +50,7 @@ find_package(PythonInterp 3 QUIET)
 if(PYTHONINTERP_FOUND)
     add_test(NAME audio_duplex_cli_contract COMMAND "${PYTHON_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/test_cli.py" "$<TARGET_FILE:audio_processing_duplex_test>")
+    add_test(NAME audio_diagnostics_analysis_contract COMMAND "${PYTHON_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_diagnostics_analysis.py")
 endif()
 # 交叉编译时只生成程序，不能在 x86 服务器直接执行 ARM64 的 ctest。

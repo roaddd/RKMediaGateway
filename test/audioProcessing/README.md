@@ -62,11 +62,14 @@ thirdparty/webrtc-apm/
   lib/libwebrtc-audio-processing-2.so.1
   licenses/
   VERSION.txt
+  linear_export.sha256
 ```
 
 该目录受 Git 忽略规则保护，不随源码提交。Abseil 已静态链接到 APM，共享库不需要再部署独立 Abseil `.so`。不要误将 ARM64 库用于 x86 本机运行，也不要替换板端系统 libc/libstdc++。
 
-若需重新打包第一步 SDK，在虚拟机执行：
+当前公开接口测试包含诊断用例，需要具备线性输出和残余检测入口的新版SDK。两处维护修改和SDK构建脚本归独立APM源码仓库维护，不在本项目应用patch。固定维护版本、构建命令及 `RKMGW_APM_ROOT` 配置见 [双工测试README第9.1节](duplex/README.md#91-从独立apm维护源码准备诊断sdk)。`VERSION.txt` 记录实际APM提交；程序和对应运行库须配套部署。
+
+以下仅用于追溯重新打包最初的**非诊断**SDK，不能用于当前诊断测试。在虚拟机执行：
 
 ```sh
 cd /opt/source/webRTC-APM

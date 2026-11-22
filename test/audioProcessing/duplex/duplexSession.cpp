@@ -11,6 +11,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <thread>
 #include <vector>
@@ -80,6 +81,7 @@ private:
     uint64_t run_begin_us_ = 0;
     uint64_t run_end_us_ = 0;
     bool output_opened_ = false;
+    bool processing_cpu_supported_ = true; /* 采集线程独占；CPU时钟不可用后只告警一次，不逐帧刷屏。 */
 };
 
 DuplexSession::~DuplexSession()
@@ -145,6 +147,7 @@ MediaResult DuplexSession::initialize()
         processing_config.pcm = {options_.sample_rate, 1, options_.playback_channels, options_.sample_rate / 50};
         processing_config.aec.enabled = options_.aec_enabled ? 1 : 0;
         processing_config.aec.reference_timeout_ms = 1500;
+        processing_config.diagnostics_enabled = options_.diagnostics ? 1 : 0;
         result = audio_processing_create(&processing_config, &processor_);
         if (result != MEDIA_OK) return result;
     }
@@ -167,6 +170,7 @@ MediaResult DuplexSession::initialize()
         capture_config.buffer_periods = 4;
         /* 不隐藏修改 Mixer，避免试验覆盖运行中配置；README 明确设置和回读命令。 */
         capture_config.mixer.enabled = 0;
+        capture_config.timestamps_enabled = options_.diagnostics ? 1 : 0;
         if (audio_capture_init(&capture_, &capture_config) != 0) {
             std::fprintf(stderr, "[ERROR] initialize capture failed\n");
             return MEDIA_ERR;
@@ -269,6 +273,12 @@ MediaResult DuplexSession::captureMain()
             return MEDIA_ERR;
         }
         record.call_end_us = nowUs();
+        if (options_.diagnostics) {
+            /* 查询仍在设备所属线程完成；写盘线程只接收副本，不并发碰ALSA句柄。 */
+            result = audio_capture_get_timing(&capture_, &record.capture);
+            if (result != MEDIA_OK) return result;
+            record.has_capture_timing = true;
+        }
         if (frame.channels != options_.capture_channels || frame.sample_rate != options_.sample_rate ||
             frame.samples_per_channel != options_.sample_rate / 50 ||
             frame.size != static_cast<size_t>(frame.samples_per_channel * frame.channels) * sizeof(int16_t) ||
@@ -318,6 +328,9 @@ MediaResult DuplexSession::processCaptureFrame(const DuplexRecord &raw)
     AudioProcessingPcmOutput output = {};
     MediaResult result = MEDIA_OK;
     int index = 0;
+    struct timespec cpu_begin = {};
+    struct timespec cpu_end = {};
+    bool cpu_begin_valid = false;
 
     for (index = 0; index < raw.frames; ++index)
         mic[static_cast<size_t>(index)] = raw.samples[static_cast<size_t>(index) * raw.channels + options_.mic_channel];
@@ -327,13 +340,34 @@ MediaResult DuplexSession::processCaptureFrame(const DuplexRecord &raw)
     output.data = processed.samples.data();
     output.capacity_samples = processed.samples.size();
     processed.apm_begin_us = nowUs();
-    result = audio_processing_process_capture(processor_, &input, &output);
+    if (options_.diagnostics && processing_cpu_supported_)
+        cpu_begin_valid = clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_begin) == 0;
+    processed.has_diagnostics = options_.diagnostics;
+    if (options_.diagnostics)
+        result = audio_processing_process_capture_diagnostics(processor_, &input, &output, &processed.diagnostics);
+    else result = audio_processing_process_capture(processor_, &input, &output);
     processed.apm_end_us = nowUs();
+    if (options_.diagnostics && processing_cpu_supported_) {
+        processed.processing_cpu_valid = clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_end) == 0 && cpu_begin_valid;
+        if (processed.processing_cpu_valid)
+            processed.processing_cpu_us = static_cast<uint64_t>(
+                (static_cast<int64_t>(cpu_end.tv_sec - cpu_begin.tv_sec) * 1000000000LL +
+                 cpu_end.tv_nsec - cpu_begin.tv_nsec) / 1000);
+        else {
+            processing_cpu_supported_ = false;
+            std::fprintf(stderr, "[WARN] capture processing thread CPU clock unavailable; reporting N/A\n");
+        }
+    }
     if (result != MEDIA_OK) {
         std::fprintf(stderr, "[ERROR] APM capture processing failed: result=%d\n", result);
         return result;
     }
     processed.processing_mode = static_cast<int>(output.mode);
+    if (options_.diagnostics) {
+        result = audio_processing_get_stats(processor_, &processed.processing_stats);
+        if (result != MEDIA_OK) return result;
+        processed.processing_stats_us = nowUs();
+    }
     return recorder_.submit(processed);
 }
 
@@ -373,14 +407,24 @@ MediaResult DuplexSession::writeSummary()
         static_cast<unsigned long long>(capture_xruns_), static_cast<unsigned long long>(playback_xruns_),
         interrupted ? 1 : 0, result_.load());
     if (printed >= 0) printed = std::fprintf(file,
-        "aec_channels=1\nmic_channel=%d\ndelay_policy=internal\nexternal_delay_supplied=0\n"
+        "aec_channels=1\nmic_channel=%d\ndiagnostics=%d\nresidual_echo_detector=%s\nlinear_rate=16000\nlinear_channels=1\n"
+        "linear_format=float32_le\nlinear_mapping=aec_blocks.csv\ndelay_policy=internal\nexternal_delay_supplied=0\n"
         "aec_frames=%llu\nbypass_disabled_frames=%llu\nbypass_no_reference_frames=%llu\n"
         "render_blocks_processed=%llu\nprocessing_errors=%llu\nprocessing_resets=%llu\n",
-        options_.mic_channel, static_cast<unsigned long long>(stats.aec_frames),
+        options_.mic_channel, options_.diagnostics ? 1 : 0,
+        options_.diagnostics && processor_ ? "enabled_diagnostics_only" : "disabled",
+        static_cast<unsigned long long>(stats.aec_frames),
         static_cast<unsigned long long>(stats.bypass_disabled_frames),
         static_cast<unsigned long long>(stats.bypass_no_reference_frames),
         static_cast<unsigned long long>(stats.render_blocks_processed),
         static_cast<unsigned long long>(stats.processing_errors), static_cast<unsigned long long>(stats.resets));
+    if (printed >= 0) printed = std::fprintf(file,
+        "diagnostic_queue_high_watermark=%llu\ndiagnostic_queue_rejected_records=%llu\n"
+        "reference_timeout_events=%llu\naudio_dropped_frames=unknown_not_inferred_from_xruns\n"
+        "aec3_render_buffer_events=unavailable\naec3_convergence=not_declared\n",
+        static_cast<unsigned long long>(recorder_.queueHighWatermark()),
+        static_cast<unsigned long long>(recorder_.rejectedRecords()),
+        static_cast<unsigned long long>(stats.reference_timeout_events));
     closed = std::fclose(file);
     if (printed < 0 || closed != 0) {
         std::fprintf(stderr, "[ERROR] write/close summary failed\n");

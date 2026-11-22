@@ -6,6 +6,8 @@ import csv
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 
@@ -14,6 +16,80 @@ PROGRAM = str(pathlib.Path(sys.argv.pop(1)).resolve())
 
 class CommandLineContract(unittest.TestCase):
     """输入来自已知长度的原始 PCM，不模拟工程内的采集或播放模块。"""
+
+    def test_diagnostics_preflight_does_not_access_devices(self):
+        """诊断可在无声卡环境预检，不创建结果或算法对象。"""
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / 'diagnostics'
+            result = subprocess.run([PROGRAM, '--mode', 'capture', '--diagnostics',
+                                     '--duration', '1', '--output-dir', str(output), '--validate-only'],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            self.assertFalse(output.exists())
+
+    def test_diagnostics_bypass_has_no_fabricated_linear_audio(self):
+        """旁路时中间文件为空，逐块映射保留缺失状态，指标写N/A而不是0。"""
+        with tempfile.TemporaryDirectory() as directory:
+            output = pathlib.Path(directory) / 'diag-capture'
+            result = subprocess.run([PROGRAM, '--mode', 'capture', '--capture-device', 'null',
+                                     '--diagnostics', '--duration', '1', '--output-dir', str(output)],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            self.assertEqual((output/'capture_linear_16k.f32le').stat().st_size, 0)
+            with (output/'aec_blocks.csv').open() as stream:
+                blocks = list(csv.DictReader(stream))
+            self.assertEqual(len(blocks), 100)
+            self.assertEqual(blocks[-1]['capture_first_sample'], '47520')
+            self.assertTrue(all(row['linear_valid'] == '0' and row['linear_first_sample'] == 'N/A' for row in blocks))
+            with (output/'aec_metrics.csv').open() as stream:
+                metrics = list(csv.DictReader(stream))
+            self.assertTrue(metrics)
+            self.assertTrue(all(row['delay_ms'] == 'N/A' and row['erle_db'] == 'N/A' for row in metrics))
+            self.assertTrue(all(row['residual_echo_likelihood'] == 'N/A' for row in metrics))
+            with (output/'capture_timing.csv').open() as stream:
+                capture = list(csv.DictReader(stream))
+            self.assertEqual(len(capture),50)
+            self.assertEqual(capture[-1]['capture_first_sample'],'47040')
+            self.assertTrue(all(int(row['query_end_us']) >= int(row['query_begin_us']) for row in capture))
+            self.assertTrue((output/'performance.csv').exists())
+            self.assertTrue((output/'audio_events.csv').exists())
+
+    def test_paced_capture_exports_cpu_intervals_without_physical_device(self):
+        """通过ALSA file/FIFO按20ms送入已知PCM，验证低频CPU区间而不打开物理声卡。"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            fifo = root/'capture.fifo'
+            os.mkfifo(str(fifo))
+            config = root/'alsa.conf'
+            config.write_text('pcm.fixture { type file slave.pcm { type null } '
+                              'file "/dev/null" infile "'+str(fifo)+'" format "raw" }\n')
+            output = root/'paced-capture'
+
+            def supply():
+                with fifo.open('wb', buffering=0) as stream:
+                    for _ in range(100):
+                        stream.write(b'\x00\x01\x00\x02'*960)
+                        time.sleep(.02)
+
+            writer = threading.Thread(target=supply,daemon=True)
+            writer.start()
+            result = subprocess.run([PROGRAM,'--mode','capture','--capture-device','fixture','--diagnostics',
+                                     '--duration','2','--output-dir',str(output)],
+                                    env=dict(os.environ,ALSA_CONFIG_PATH=str(config)),
+                                    stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+            writer.join(timeout=3)
+            self.assertEqual(result.returncode,0,result.stderr.decode())
+            self.assertFalse(writer.is_alive())
+            self.assertEqual((output/'capture_raw.pcm').read_bytes(),b'\x00\x01\x00\x02'*96000)
+            self.assertEqual((output/'capture_aec.pcm').read_bytes(),b'\x00\x01'*96000)
+            with (output/'performance.csv').open() as stream:
+                metrics = list(csv.DictReader(stream))
+            self.assertGreaterEqual(len(metrics),2)
+            self.assertEqual(metrics[0]['process_cpu_one_core_percent'],'N/A')
+            self.assertEqual(metrics[1]['process_cpu_valid'],'1')
+            self.assertGreaterEqual(float(metrics[1]['process_cpu_one_core_percent']),0)
+            self.assertGreater(int(metrics[1]['process_cpu_query_us']),int(metrics[0]['process_cpu_query_us']))
+            self.assertIn('diagnostic_queue_rejected_records=0\n',(output/'summary.txt').read_text())
 
     def test_aec_capture_archives_selected_mic_with_explicit_bypass(self):
         """没有参考时明确直通，输出严格等于原始录音选定声道，不伪造AEC质量。"""

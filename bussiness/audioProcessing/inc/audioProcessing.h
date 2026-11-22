@@ -36,7 +36,37 @@ typedef struct {
 typedef struct {
     AudioProcessingPcmConfig pcm; /* PCM 格式与单次数据量上限。 */
     AudioProcessingAecConfig aec; /* AEC 开关与参考缓存策略；本轮不启用 NS、AGC。 */
+    int diagnostics_enabled;     /* 0关闭诊断；1安装内置残余回声检测器并导出指标/线性音频，当前只接受单声道MIC。 */
 } AudioProcessingConfig;
+
+/** @brief 可选算法指标；valid=0 时 value 无意义，不得写作“实测0”。 */
+typedef struct {
+    int valid;    /* 1：底层实际提供了有限值；0：不可用或没有实际执行AEC。 */
+    double value; /* 数值单位由具体指标字段定义。 */
+} AudioProcessingMetric;
+
+/** @brief 算法观测快照，约每秒采样；不是硬件时序或声学质量判定。 */
+typedef struct {
+    uint64_t sampled_us;                  /* 单调时钟查询完成时刻；0表示没有有效查询，非ADC/DAC时间。 */
+    AudioProcessingMetric delay_ms;       /* AEC内部瞬时延迟估计，毫秒，不是外部delay配置值。 */
+    AudioProcessingMetric erl;            /* 算法提供的回声返回损耗，dB。 */
+    AudioProcessingMetric erle;           /* 算法估计的回声衰减，dB；不等于原始/最终总RMS之比。 */
+    AudioProcessingMetric residual_echo;  /* 独立检测器的0～1回声可能性分数，非音量/dB/剩余回声比例；诊断安装，旁路无效。 */
+    AudioProcessingMetric divergent;      /* 线性滤波器发散时间占比，底层不提供时无效。 */
+} AudioProcessingMetrics;
+
+/** @brief 一个10ms线性AEC输出；使用16kHz单声道归一化float，不是原始48kHz S16。 */
+typedef struct {
+    int valid;          /* 0时不得使用samples，也不得把补零解释为真实线性输出。 */
+    float samples[160]; /* valid=1时有160个采样，采集块编号由上层记录，不逐采样对齐原始PCM。 */
+} AudioProcessingLinearBlock;
+
+/** @brief 当前采集调用的诊断，自有固定存储，上限为120ms；失败时整体无效。 */
+typedef struct {
+    int block_count;                         /* 对应当前采集输入的10ms块数，最大12；旁路时块均无效。 */
+    AudioProcessingLinearBlock blocks[12];   /* 每次ProcessStream之后立即复制的中间结果，不借用APM内部指针。 */
+    AudioProcessingMetrics metrics;          /* 最近快照；旁路、控制复位后不沿用旧有效指标。 */
+} AudioProcessingDiagnostics;
 
 /** @brief 只读 PCM 视图，数据至少包含 samples_per_channel * channels 个 int16_t。 */
 typedef struct {
@@ -132,6 +162,18 @@ MediaResult audio_processing_process_capture(AudioProcessingHandle *handle,
  * @return MEDIA_OK 成功；否则返回参数、未就绪或算法错误。
  */
 MediaResult audio_processing_set_aec_enabled(AudioProcessingHandle *handle, int enabled);
+
+/**
+ * @description: 处理采集并返回逐10ms线性中间输出与指标，算法参数与普通处理接口相同。
+ * @param handle 启用diagnostics_enabled创建的句柄，当前诊断只支持单声道MIC。
+ * @param input/output 与普通采集接口契约相同；保持原采集PTS和最终PCM格式。
+ * @param diagnostics 必须非NULL；仅MEDIA_OK时可读，各块及指标仍须分别检查valid。
+ * @return MEDIA_OK 成功；配置未启用诊断或参数非法时报错，底层处理失败时输出无效。
+ * @note 两个采集入口共用同一方向锁，不得为同一输入同时调用两次。此接口不执行IO或创建线程。
+ */
+MediaResult audio_processing_process_capture_diagnostics(AudioProcessingHandle *handle,
+    const AudioProcessingCaptureInput *input, AudioProcessingPcmOutput *output,
+    AudioProcessingDiagnostics *diagnostics);
 
 /**
  * @description: 清除旧参考并重置算法，供 XRUN、播放中断、流切换等事件调用。

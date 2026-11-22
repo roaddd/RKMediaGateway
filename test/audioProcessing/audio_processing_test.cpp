@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
@@ -437,11 +438,163 @@ static bool internal_estimator_reduces_synthetic_echo()
     return true;
 }
 
+/** @brief 旁路诊断不得把旧中间音频或缺失指标伪装为有效算法证据。 */
+static bool diagnostics_bypass_is_explicit()
+{
+    AudioProcessingConfig config = test_config(0);
+    AudioProcessingHandle *handle = nullptr;
+    AudioProcessingDiagnostics diagnostics = {};
+    std::array<int16_t, 960> mic = {};
+    std::array<int16_t, 960> actual = {};
+    AudioProcessingCaptureInput input = {{mic.data(), 960, 48000, 1, 90000}};
+    AudioProcessingPcmOutput output = {actual.data(), actual.size(), 0, 0, 0, 0, AUDIO_PROCESSING_MODE_INVALID};
+    MediaResult result = MEDIA_ERR;
+    bool passed = false;
+
+    config.diagnostics_enabled = 1;
+    diagnostics.blocks[0].valid = 1;
+    diagnostics.metrics.erle.valid = 1;
+    result = audio_processing_create(&config, &handle);
+    if (result == MEDIA_OK)
+        result = audio_processing_process_capture_diagnostics(handle, &input, &output, &diagnostics);
+    passed = result == MEDIA_OK && actual == mic && diagnostics.block_count == 2 &&
+             diagnostics.blocks[0].valid == 0 && diagnostics.blocks[1].valid == 0 &&
+             diagnostics.metrics.erle.valid == 0 && diagnostics.metrics.sampled_us == 0;
+    audio_processing_destroy(handle);
+    REQUIRE(passed);
+    return true;
+}
+
+/** @brief 真实APM每个10ms输出都可取出，控制复位后不能泄漏旧诊断。 */
+static bool diagnostics_export_all_blocks()
+{
+    AudioProcessingConfig config = test_config(1);
+    AudioProcessingHandle *handle = nullptr;
+    AudioProcessingDiagnostics diagnostics = {};
+    std::array<int16_t, 1920> render = {};
+    std::array<int16_t, 960> mic = {};
+    std::array<int16_t, 960> actual = {};
+    AudioProcessingPcmInput reference = {render.data(), 960, 48000, 2, 0};
+    AudioProcessingCaptureInput input = {{mic.data(), 960, 48000, 1, 123000}};
+    AudioProcessingPcmOutput output = {actual.data(), actual.size(), 0, 0, 0, 0, AUDIO_PROCESSING_MODE_INVALID};
+    MediaResult result = MEDIA_ERR;
+    bool passed = false;
+    size_t index = 0;
+    double energy = 0.0;
+
+    config.diagnostics_enabled = 1;
+    for (index = 0; index < mic.size(); ++index) mic[index] = (index % 43 < 20) ? 1000 : -1000;
+    result = audio_processing_create(&config, &handle);
+    if (result == MEDIA_OK) result = audio_processing_submit_render(handle, &reference);
+    if (result == MEDIA_OK)
+        result = audio_processing_process_capture_diagnostics(handle, &input, &output, &diagnostics);
+    passed = result == MEDIA_OK && diagnostics.block_count == 2 &&
+             diagnostics.blocks[0].valid == 1 && diagnostics.blocks[1].valid == 1 &&
+             diagnostics.metrics.sampled_us > 0 && output.pts_us == 123000;
+    for (index = 0; index < 160 && passed; ++index) {
+        passed = std::isfinite(diagnostics.blocks[0].samples[index]) &&
+                 std::isfinite(diagnostics.blocks[1].samples[index]);
+        energy += diagnostics.blocks[0].samples[index] * diagnostics.blocks[0].samples[index];
+    }
+    passed = passed && energy > 0.0;
+    if (passed) passed = audio_processing_reset(handle) == MEDIA_OK &&
+        audio_processing_process_capture_diagnostics(handle, &input, &output, &diagnostics) == MEDIA_OK &&
+        diagnostics.metrics.sampled_us == 0 && diagnostics.blocks[0].valid == 0;
+    audio_processing_destroy(handle);
+    REQUIRE(passed);
+    return true;
+}
+
+/** @brief 四种采样率及120ms上限都按10ms导出，不能越界或丢掉前面的块。 */
+static bool diagnostics_support_rate_and_length_limits()
+{
+    const int rates[] = {8000,16000,32000,48000};
+    AudioProcessingConfig config = {};
+    AudioProcessingHandle *handle = nullptr;
+    AudioProcessingDiagnostics diagnostics = {};
+    std::array<int16_t, 11520> render = {};
+    std::array<int16_t, 5760> mic = {};
+    std::array<int16_t, 5760> actual = {};
+    AudioProcessingPcmInput reference = {};
+    AudioProcessingCaptureInput input = {};
+    AudioProcessingPcmOutput output = {};
+    bool passed = true;
+    int rate = 0;
+    int block = 0;
+    size_t index = 0;
+    for (index = 0; index < 4 && passed; ++index) {
+        rate = rates[index];
+        config = test_config(1);
+        config.diagnostics_enabled = 1;
+        config.pcm.sample_rate = rate;
+        config.pcm.max_samples_per_channel = rate * 12 / 100;
+        reference = {render.data(), config.pcm.max_samples_per_channel, rate, 2, 0};
+        input.pcm = {mic.data(), config.pcm.max_samples_per_channel, rate, 1, 60000};
+        output = {actual.data(), actual.size(), 0, 0, 0, 0, AUDIO_PROCESSING_MODE_INVALID};
+        passed = audio_processing_create(&config, &handle) == MEDIA_OK &&
+                 audio_processing_submit_render(handle, &reference) == MEDIA_OK &&
+                 audio_processing_process_capture_diagnostics(handle, &input, &output, &diagnostics) == MEDIA_OK &&
+                 diagnostics.block_count == 12 && output.pts_us == 60000;
+        for (block = 0; block < 12 && passed; ++block) passed = diagnostics.blocks[block].valid == 1;
+        audio_processing_destroy(handle);
+        handle = nullptr;
+    }
+    REQUIRE(passed);
+    return true;
+}
+
+/** @brief 诊断模式必须安装真实检测器，返回有限的0到1分数；旁路不能沿用旧分数。 */
+static bool residual_echo_detector_reports_and_clears_score()
+{
+    AudioProcessingConfig config = test_config(1);
+    AudioProcessingHandle *handle = nullptr;
+    AudioProcessingDiagnostics diagnostics = {};
+    std::array<int16_t, 1920> render = {};
+    std::array<int16_t, 960> mic = {};
+    std::array<int16_t, 960> actual = {};
+    AudioProcessingPcmInput reference = {render.data(), 960, 48000, 2, 0};
+    AudioProcessingCaptureInput input = {{mic.data(), 960, 48000, 1, 0}};
+    AudioProcessingPcmOutput output = {actual.data(), actual.size(), 0, 0, 0, 0, AUDIO_PROCESSING_MODE_INVALID};
+    MediaResult result = MEDIA_ERR;
+    bool passed = false;
+    size_t index = 0;
+
+    config.diagnostics_enabled = 1;
+    for (index = 0; index < mic.size(); ++index) {
+        mic[index] = static_cast<int16_t>(index % 47 * 100 - 2300);
+        render[index * 2] = mic[index];
+        render[index * 2 + 1] = mic[index];
+    }
+    result = audio_processing_create(&config, &handle);
+    if (result == MEDIA_OK) result = audio_processing_submit_render(handle, &reference);
+    if (result == MEDIA_OK)
+        result = audio_processing_process_capture_diagnostics(handle, &input, &output, &diagnostics);
+    passed = result == MEDIA_OK && diagnostics.metrics.residual_echo.valid == 1 &&
+        std::isfinite(diagnostics.metrics.residual_echo.value) &&
+        diagnostics.metrics.residual_echo.value >= 0.0 && diagnostics.metrics.residual_echo.value <= 1.0;
+    if (passed) passed = audio_processing_reset(handle) == MEDIA_OK &&
+        audio_processing_process_capture_diagnostics(handle, &input, &output, &diagnostics) == MEDIA_OK &&
+        output.mode == AUDIO_PROCESSING_MODE_BYPASS_NO_REFERENCE && diagnostics.metrics.residual_echo.valid == 0;
+    if (passed) passed = audio_processing_submit_render(handle, &reference) == MEDIA_OK &&
+        audio_processing_process_capture_diagnostics(handle, &input, &output, &diagnostics) == MEDIA_OK &&
+        diagnostics.metrics.residual_echo.valid == 1;
+    if (passed) passed = audio_processing_set_aec_enabled(handle, 0) == MEDIA_OK &&
+        audio_processing_process_capture_diagnostics(handle, &input, &output, &diagnostics) == MEDIA_OK &&
+        diagnostics.metrics.residual_echo.valid == 0 && diagnostics.metrics.sampled_us == 0;
+    audio_processing_destroy(handle);
+    REQUIRE(passed);
+    return true;
+}
+
 /** @brief 返回非零代表公共接口契约测试失败，不能被 NDEBUG 禁用。 */
 int main()
 {
     struct TestCase { const char *name; bool (*run)(); };
     const TestCase tests[] = {
+        {"residual echo detector/score and bypass", residual_echo_detector_reports_and_clears_score},
+        {"diagnostics/bypass validity", diagnostics_bypass_is_explicit},
+        {"diagnostics/linear blocks and reset", diagnostics_export_all_blocks},
+        {"diagnostics/rates and 120ms limit", diagnostics_support_rate_and_length_limits},
         {"immediate render without capture", render_is_processed_without_capture},
         {"internal delay/synthetic echo reduction", internal_estimator_reduces_synthetic_echo},
         {"disabled bypass", bypass_preserves_pcm},

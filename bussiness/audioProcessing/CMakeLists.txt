@@ -16,11 +16,23 @@ if(NOT TARGET rkmgw_apm)
         INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${RKMGW_APM_ROOT}/inc/webrtc-audio-processing-2;${RKMGW_APM_ROOT}/inc"
         INTERFACE_COMPILE_DEFINITIONS "WEBRTC_POSIX;WEBRTC_LINUX")
 endif()
-add_library(audio_processing STATIC src/audioProcessing.cpp src/audioProcessor.cpp)
+add_library(audio_processing STATIC src/audioProcessing.cpp src/audioProcessor.cpp src/debug/aecDiagnostics.cpp)
+
+# APM维护工程负责线性导出修复；业务工程只核验SDK能力及产物hash，不修改依赖源码。
+set(RKMGW_APM_LINEAR_EXPORT_SAFE 0)
+if(EXISTS "${RKMGW_APM_ROOT}/linear_export.sha256")
+    file(READ "${RKMGW_APM_ROOT}/linear_export.sha256" RKMGW_APM_LINEAR_MANIFEST)
+    string(REGEX MATCH "^[a-f0-9]+" RKMGW_APM_LINEAR_EXPECTED "${RKMGW_APM_LINEAR_MANIFEST}")
+    file(SHA256 "${RKMGW_APM_ROOT}/lib/libwebrtc-audio-processing-2.so.1" RKMGW_APM_LINEAR_ACTUAL)
+    if(RKMGW_APM_LINEAR_EXPECTED STREQUAL RKMGW_APM_LINEAR_ACTUAL)
+        set(RKMGW_APM_LINEAR_EXPORT_SAFE 1)
+    endif()
+endif()
+target_compile_definitions(audio_processing PRIVATE RKMGW_APM_LINEAR_EXPORT_SAFE=${RKMGW_APM_LINEAR_EXPORT_SAFE})
 target_include_directories(audio_processing
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/inc" "${RKMGW_AUDIO_ROOT}/bussiness/common"
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_include_directories(audio_processing SYSTEM PRIVATE "${RKMGW_AUDIO_ROOT}/thirdparty/logger/inc")
 target_compile_features(audio_processing PRIVATE cxx_std_17)
 target_compile_options(audio_processing PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(audio_processing PRIVATE rkmgw_apm pthread)
+target_link_libraries(audio_processing PRIVATE rkmgw_apm pthread ${CMAKE_DL_LIBS})
