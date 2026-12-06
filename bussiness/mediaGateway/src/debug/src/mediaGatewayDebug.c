@@ -4,6 +4,7 @@
  */
 
 #include "mediaGatewayDebug.h"
+#include "mediaGatewayConfigReport.h"
 #include "mediaGatewayCapabilityAdapter.h"
 
 #include "logger.h"
@@ -85,132 +86,6 @@ static const char *gateway_debug_audio_codec_name(MediaCodecType codec)
     }
 }
 
-/**
- * @brief 以紧凑格式打印一组视频编码参数。
- *
- * 配置查询中同类编码参数较多，合并输出后可直接比较不同场景或不同码流的差异。
- */
-static void gateway_debug_append_encode_params_compact(char *reply,
-                                                       size_t *offset,
-                                                       const char *name,
-                                                       const MediaVideoEncodeParams *params)
-{
-    const char *use_name = NULL;
-
-    if (!reply || !offset || !params)
-        return;
-
-    use_name = name ? name : "encode";
-    debug_command_reply_append(reply,
-                               offset,
-                               "  %-10s fps=%-3d bitrate=%-8d gop=%-4d rc=%d\\n",
-                               use_name,
-                               params->fps,
-                               params->bitrate,
-                               params->gop,
-                               params->rc_mode);
-    debug_command_reply_append(reply,
-                               offset,
-                               "             qp(init=%d, p=[%d,%d], i=[%d,%d], step=%d)\\n",
-                               params->qp_init,
-                               params->qp_min,
-                               params->qp_max,
-                               params->qp_min_i,
-                               params->qp_max_i,
-                               params->qp_max_step);
-}
-
-/**
- * @brief 以紧凑格式打印 RTSP 输出配置。
- */
-static void gateway_debug_append_rtsp_config_compact(char *reply,
-                                                      size_t *offset,
-                                                      const MediaOutputRtspConfig *rtsp)
-{
-    if (!reply || !offset || !rtsp)
-        return;
-
-    debug_command_reply_append(reply,
-                               offset,
-                               "  RTSP   name=%s session=%s listen=%s:%d queue=%d\\n",
-                               gateway_debug_safe_str(rtsp->name),
-                               gateway_debug_safe_str(rtsp->session_name),
-                               gateway_debug_safe_str(rtsp->server_ip),
-                               rtsp->server_port,
-                               rtsp->queue_capacity);
-    debug_command_reply_append(reply,
-                               offset,
-                               "         auth=%s user=%s password=%s audio(codec=%d, rate=%d, channels=%d, aac=%d)\\n",
-                               gateway_debug_switch_name(rtsp->auth_enable),
-                               gateway_debug_safe_str(rtsp->user),
-                               rtsp->password && rtsp->password[0] ? "set" : "empty",
-                               rtsp->audio_codec,
-                               rtsp->audio_sample_rate,
-                               rtsp->audio_channels,
-                               rtsp->aac_object_type);
-}
-
-/**
- * @brief 以紧凑格式打印 RTMP 输出配置。
- */
-static void gateway_debug_append_rtmp_config_compact(char *reply,
-                                                      size_t *offset,
-                                                      const MediaOutputRtmpConfig *rtmp)
-{
-    if (!reply || !offset || !rtmp)
-        return;
-
-    debug_command_reply_append(reply,
-                               offset,
-                               "  RTMP   name=%s queue=%d reconnect=%dms timeout=%dms audio=%s\\n",
-                               gateway_debug_safe_str(rtmp->name),
-                               rtmp->queue_capacity,
-                               rtmp->reconnect_interval_ms,
-                               rtmp->connect_timeout_ms,
-                               gateway_debug_switch_name(rtmp->audio_enabled));
-    debug_command_reply_append(reply,
-                               offset,
-                               "         url=%s\\n         video=%dx%d@%dfps bitrate=%d codec=%s encoder=%s\\n",
-                               gateway_debug_safe_str(rtmp->publish_url),
-                               rtmp->video_width,
-                               rtmp->video_height,
-                               rtmp->video_fps,
-                               rtmp->video_bitrate,
-                               gateway_debug_safe_str(rtmp->video_codec_name),
-                               gateway_debug_safe_str(rtmp->encoder_name));
-}
-
-/**
- * @brief 以紧凑格式打印 GB28181 输出配置。
- */
-static void gateway_debug_append_gb28181_config_compact(char *reply,
-                                                         size_t *offset,
-                                                         const MediaOutputGb28181Config *gb28181)
-{
-    if (!reply || !offset || !gb28181)
-        return;
-
-    debug_command_reply_append(reply,
-                               offset,
-                               "  GB28181 name=%s server=%s:%d bind=%s:%d media=%s:%d queue=%d\\n",
-                               gateway_debug_safe_str(gb28181->name),
-                               gateway_debug_safe_str(gb28181->server_ip),
-                               gb28181->server_port,
-                               gateway_debug_safe_str(gb28181->bind_ip),
-                               gb28181->local_sip_port,
-                               gateway_debug_safe_str(gb28181->media_ip),
-                               gb28181->media_port,
-                               gb28181->queue_capacity);
-    debug_command_reply_append(reply,
-                               offset,
-                               "         server_id=%s device_id=%s channel_id=%s expires=%ds keepalive=%ds retry=%ds\\n",
-                               gateway_debug_safe_str(gb28181->server_id),
-                               gateway_debug_safe_str(gb28181->device_id),
-                               gateway_debug_safe_str(gb28181->channel_id),
-                               gb28181->register_expires,
-                               gb28181->keepalive_interval_sec,
-                               gb28181->register_retry_interval_sec);
-}
 
 /**
  * @brief 打印视频编码参数结构体。
@@ -1257,226 +1132,30 @@ static int gateway_shell_get_capability(void *user_data, const char *input, char
 }
 
 /**
- * @brief 处理 getConfig 调试命令，打印 MediaGatewayConfig 中 video/output/policy 配置。
- *
- * 该命令只读取启动后已经解析进内存的配置结构体，不重新读取配置文件。
- * 输出按 video、output、policy 分段，便于确认配置文件是否真正映射到运行参数。
+ * @brief 处理 getConfig 命令，展示内存中的有效配置与协议输出绑定。
+ * @param[in] user_data 网关上下文，不拥有其生命周期。
+ * @param[in] input 保留的命令参数，本命令当前不接受筛选项。
+ * @param[out] output 命令服务提供的回复缓冲区，容量为 debug_command_MAX_REPLY_SIZE。
+ * @return MEDIA_OK 成功；参数非法或报告被截断时返回 MediaResult 错误码。
+ * @note 不重读 TOML，也不查询 MPP 硬件或云端连接状态。
  */
 static int gateway_shell_get_config(void *user_data, const char *input, char *output)
 {
     MediaGatewayCtx *ctx = NULL;
-    MediaGatewayConfig *cfg = NULL;
-    MediaGatewayEncodeDefaultConfig *encode = NULL;
-    MediaGatewayStreamConfig *stream = NULL;
-    MediaGatewayLightFpsPolicyConfig *light_fps = NULL;
-    MediaGatewayNetworkEncodePolicyConfig *network_encode = NULL;
-    char *reply = NULL;
-    char title[64] = {0};
-    size_t offset = 0;
-    int stream_idx = 0;
+    MediaResult result = MEDIA_OK;
 
     (void)input;
     if (!user_data || !output)
     {
-        LOG_ERROR("gateway_shell_get_config failed: invalid argument user_data=%p output=%p",
-                  user_data,
-                  (void *)output);
-        return -1;
+        LOG_ERROR("gateway_shell_get_config failed: user_data=%p output=%p",
+                  user_data, (void *)output);
+        return MEDIA_ERR_INVALID_PARAM;
     }
-
     ctx = (MediaGatewayCtx *)user_data;
-    cfg = &ctx->config;
-    encode = &cfg->video.encode;
-    light_fps = &cfg->policy.light_fps;
-    network_encode = &cfg->policy.network_encode;
-    reply = output;
-    reply[0] = '\0';
 
-    debug_command_reply_append(reply, &offset, "cmd=getConfig\n");
-
-    gateway_debug_append_section(reply, &offset, GATEWAY_DEBUG_COLOR_GREEN, "VIDEO_DEFAULT");
-    debug_command_reply_append(reply, &offset, "  configured streams=%d\n", cfg->video.stream_count);
-    debug_command_reply_append(reply,
-                               &offset,
-                               "  default    fps=%-3d bitrate=%-8d gop=%-4d rc=%d h264(profile=%d, level=%d, cabac=%s)\n",
-                               encode->fps,
-                               encode->bitrate,
-                               encode->gop,
-                               encode->rc_mode,
-                               encode->h264_profile,
-                               encode->h264_level,
-                               gateway_debug_switch_name(encode->h264_cabac_en));
-    debug_command_reply_append(reply,
-                               &offset,
-                               "             qp(init=%d, p=[%d,%d], i=[%d,%d], step=%d)\n",
-                               encode->qp_init,
-                               encode->qp_min,
-                               encode->qp_max,
-                               encode->qp_min_i,
-                               encode->qp_max_i,
-                               encode->qp_max_step);
-
-    for (stream_idx = 0; stream_idx < cfg->video.stream_count && stream_idx < MEDIA_GATEWAY_MAX_STREAMS; ++stream_idx)
-    {
-        stream = &cfg->video.streams[stream_idx];
-        snprintf(title, sizeof(title), "VIDEO_STREAM_%d", stream_idx);
-        gateway_debug_append_section(reply,
-                                     &offset,
-                                     (stream_idx % 2 == 0) ? GATEWAY_DEBUG_COLOR_BLUE : GATEWAY_DEBUG_COLOR_CYAN,
-                                     title);
-        debug_command_reply_append(reply,
-                                   &offset,
-                                   "  name=%s enabled=%s source=%d video=%dx%d@%dfps bitrate=%d gop=%d rc=%d\n",
-                                   gateway_debug_safe_str(stream->name),
-                                   gateway_debug_switch_name(stream->enabled),
-                                   stream->source_index,
-                                   stream->width,
-                                   stream->height,
-                                   stream->fps,
-                                   stream->bitrate,
-                                   stream->gop,
-                                   stream->rc_mode);
-        debug_command_reply_append(reply,
-                                   &offset,
-                                   "  h264(profile=%d, level=%d, cabac=%s) qp(init=%d, p=[%d,%d], i=[%d,%d], step=%d)\n",
-                                   stream->h264_profile,
-                                   stream->h264_level,
-                                   gateway_debug_switch_name(stream->h264_cabac_en),
-                                   stream->qp_init,
-                                   stream->qp_min,
-                                   stream->qp_max,
-                                   stream->qp_min_i,
-                                   stream->qp_max_i,
-                                   stream->qp_max_step);
-        debug_command_reply_append(reply,
-                                   &offset,
-                                   "  outputs: rtsp=%s rtmp=%s gb28181=%s webrtc=%s\n",
-                                   gateway_debug_switch_name(stream->enable_rtsp),
-                                   gateway_debug_switch_name(stream->enable_rtmp),
-                                   gateway_debug_switch_name(stream->enable_gb28181),
-                                   gateway_debug_switch_name(stream->enable_webrtc));
-        debug_command_reply_append(reply, &offset, "  dynamic profiles:\n");
-        gateway_debug_append_encode_params_compact(reply, &offset, "LOW_LIGHT", &stream->dynamic_profiles.low_light);
-        gateway_debug_append_encode_params_compact(reply, &offset, "NORMAL", &stream->dynamic_profiles.normal);
-        gateway_debug_append_encode_params_compact(reply, &offset, "BRIGHT", &stream->dynamic_profiles.bright);
-        gateway_debug_append_rtsp_config_compact(reply, &offset, &stream->rtsp);
-        gateway_debug_append_rtmp_config_compact(reply, &offset, &stream->rtmp);
-        gateway_debug_append_gb28181_config_compact(reply, &offset, &stream->gb28181);
-    }
-
-    gateway_debug_append_section(reply, &offset, GATEWAY_DEBUG_COLOR_MAGENTA, "OUTPUT_DEFAULT");
-    debug_command_reply_append(reply,
-                               &offset,
-                               "  switches: rtsp=%s rtmp=%s gb28181=%s webrtc=%s\n",
-                               gateway_debug_switch_name(cfg->output.switches.enable_rtsp),
-                               gateway_debug_switch_name(cfg->output.switches.enable_rtmp),
-                               gateway_debug_switch_name(cfg->output.switches.enable_gb28181),
-                               gateway_debug_switch_name(cfg->output.switches.enable_webrtc));
-    debug_command_reply_append(reply,
-                               &offset,
-                               "  webrtc_video: profile=%d smooth_stream=%s hd_stream=%s selected_stream=%d\n",
-                               cfg->output.webrtc_video.active_profile,
-                               gateway_debug_safe_str(cfg->output.webrtc_video.smooth.stream_name),
-                               gateway_debug_safe_str(cfg->output.webrtc_video.hd.stream_name),
-                               cfg->output.webrtc_video.selected_stream_index);
-    gateway_debug_append_rtsp_config_compact(reply, &offset, &cfg->output.rtsp);
-    gateway_debug_append_rtmp_config_compact(reply, &offset, &cfg->output.rtmp);
-    gateway_debug_append_gb28181_config_compact(reply, &offset, &cfg->output.gb28181);
-
-    gateway_debug_append_section(reply, &offset, GATEWAY_DEBUG_COLOR_YELLOW, "POLICY_LIGHT_FPS");
-    debug_command_reply_append(reply,
-                               &offset,
-                               "  enabled=%s targets(normal=%d, low_light=%d, bright=%d)\n",
-                               gateway_debug_switch_name(light_fps->enabled),
-                               light_fps->targets.normal_fps,
-                               light_fps->targets.low_light_fps,
-                               light_fps->targets.bright_fps);
-    debug_command_reply_append(reply,
-                               &offset,
-                               "  timing: evaluate=%dms switch_min=%dms confirm(bright=%dms, low=%dms, ae=%dms)\n",
-                               light_fps->timing.evaluate_interval_ms,
-                               light_fps->timing.min_switch_interval_ms,
-                               light_fps->timing.bright_confirm_ms,
-                               light_fps->timing.low_light_confirm_ms,
-                               light_fps->timing.ae_scene_confirm_ms);
-    debug_command_reply_append(reply,
-                               &offset,
-                               "  bright: exposure<=%.2fus gain<=%.2f luma>=%.2f\n",
-                               light_fps->ae.bright_max_exposure_us,
-                               light_fps->ae.bright_max_analog_gain,
-                               light_fps->ae.bright_min_mean_luma);
-    debug_command_reply_append(reply,
-                               &offset,
-                               "  low:    exposure_ratio>=%.2f gain>=%.2f luma<=%.2f\n",
-                               light_fps->ae.low_light_min_exposure_ratio,
-                               light_fps->ae.low_light_min_analog_gain,
-                               light_fps->ae.low_light_max_mean_luma);
-
-    gateway_debug_append_section(reply, &offset, GATEWAY_DEBUG_COLOR_CYAN, "POLICY_NETWORK_ENCODE");
-    debug_command_reply_append(reply,
-                               &offset,
-                               "  enabled=%s pacing=%s interval=%dms change=%d%% confirm(down=%d, up=%d)\n",
-                               gateway_debug_switch_name(network_encode->enabled),
-                               gateway_debug_switch_name(network_encode->pacing_enabled),
-                               network_encode->pacing_update_interval_ms,
-                               network_encode->pacing_update_change_percent,
-                               network_encode->network_downgrade_confirm_count,
-                               network_encode->network_upgrade_confirm_count);
-    debug_command_reply_append(reply,
-                               &offset,
-                               "  limits: base_fps=%d bitrate=[%d,%d] bit/s\n",
-                               network_encode->base_fps,
-                               network_encode->min_bitrate,
-                               network_encode->max_bitrate);
-    debug_command_reply_append(reply,
-                               &offset,
-                               "  detector   lost  rtt_ms  jitter_ms  queue_depth\n"
-                               "  ---------  ----  ------  ---------  -----------\n"
-                               "  NORMAL     %-4u  %-6u  %-9u  %-11d\n"
-                               "  BAD        %-4u  %-6u  %-9u  %-11d\n"
-                               "  VERY_BAD   %-4u  %-6u  %-9u  %-11d\n",
-                               network_encode->network.detector.normal.min_fraction_lost,
-                               network_encode->network.detector.normal.min_rtt_ms,
-                               network_encode->network.detector.normal.min_jitter_ms,
-                               network_encode->network.detector.normal.min_queue_depth,
-                               network_encode->network.detector.bad.min_fraction_lost,
-                               network_encode->network.detector.bad.min_rtt_ms,
-                               network_encode->network.detector.bad.min_jitter_ms,
-                               network_encode->network.detector.bad.min_queue_depth,
-                               network_encode->network.detector.very_bad.min_fraction_lost,
-                               network_encode->network.detector.very_bad.min_rtt_ms,
-                               network_encode->network.detector.very_bad.min_jitter_ms,
-                               network_encode->network.detector.very_bad.min_queue_depth);
-    debug_command_reply_append(reply,
-                               &offset,
-                               "  action     max_fps  bitrate%%  pacing%%  min_pacing_bps  keyframe_ms\n"
-                               "  ---------  -------  --------  -------  --------------  -----------\n"
-                               "  GOOD       %-7d  %-8d  %-7d  %-14d  %-11d\n"
-                               "  NORMAL     %-7d  %-8d  %-7d  %-14d  %-11d\n"
-                               "  BAD        %-7d  %-8d  %-7d  %-14d  %-11d\n"
-                               "  VERY_BAD   %-7d  %-8d  %-7d  %-14d  %-11d\n",
-                               network_encode->network.action.good.max_fps,
-                               network_encode->network.action.good.bitrate_percent,
-                               network_encode->network.action.good.pacing_percent,
-                               network_encode->network.action.good.min_pacing_rate_bps,
-                               network_encode->network.action.good.keyframe_interval_ms,
-                               network_encode->network.action.normal.max_fps,
-                               network_encode->network.action.normal.bitrate_percent,
-                               network_encode->network.action.normal.pacing_percent,
-                               network_encode->network.action.normal.min_pacing_rate_bps,
-                               network_encode->network.action.normal.keyframe_interval_ms,
-                               network_encode->network.action.bad.max_fps,
-                               network_encode->network.action.bad.bitrate_percent,
-                               network_encode->network.action.bad.pacing_percent,
-                               network_encode->network.action.bad.min_pacing_rate_bps,
-                               network_encode->network.action.bad.keyframe_interval_ms,
-                               network_encode->network.action.very_bad.max_fps,
-                               network_encode->network.action.very_bad.bitrate_percent,
-                               network_encode->network.action.very_bad.pacing_percent,
-                               network_encode->network.action.very_bad.min_pacing_rate_bps,
-                               network_encode->network.action.very_bad.keyframe_interval_ms);
-
-    return 0;
+    /* 命令分发只负责取配置；报告布局、脱敏及容量校验集中在独立格式化模块。 */
+    result = media_gateway_debug_format_config(&ctx->config, output, debug_command_MAX_REPLY_SIZE);
+    return result;
 }
 
 /**
