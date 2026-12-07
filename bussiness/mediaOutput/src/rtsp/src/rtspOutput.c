@@ -1,4 +1,11 @@
-﻿#include "../inc/rtspOutput.h"
+/**
+ * @file rtspOutput.c
+ * @brief 媒体输出框架与 RTSP 服务器之间的适配层。
+ *
+ * 上层维护输出和共享服务的使用关系；服务器内部线程及监听结果由 RTSP 库管理。
+ * 完整编码帧和 PTS 交给协议库，反馈按注册流路径精确映射。
+ */
+#include "../inc/rtspOutput.h"
 
 #include <stdatomic.h>
 #include <pthread.h>
@@ -24,13 +31,11 @@
 typedef struct {
     int in_use;                    /* 共享 RTSP 服务是否已被启用。 */
     int module_ready;              /* rtspModuleInit 是否成功。 */
-    int server_started;            /* 服务线程是否创建成功。 */
     int auth_enable;               /* 鉴权开关。 */
     int server_port;               /* 共享服务监听端口。 */
     char server_ip[64];            /* 共享服务监听地址。 */
     char user[64];                 /* 鉴权用户名。 */
     char password[64];             /* 鉴权密码。 */
-    pthread_t server_thread;       /* 共享服务线程句柄。 */
 } RtspSharedServer;
 
 typedef struct {
@@ -118,24 +123,12 @@ static int string_equals(const char *a, const char *b) {
     return strcmp(a, b) == 0;
 }
 
-/*
- * 判断 RTSP server 上报的 session 名称是否属于当前 output。
- * simple-rtsp-server 内部可能保存带 mp4Dir 前缀的 filename，因此这里同时支持精确匹配和后缀匹配。
- */
+/* 流路径由 RTSP server 原样上报，精确匹配，避免后缀相同的流串扰。 */
 static int rtsp_session_name_matches(const char *reported_name, const char *configured_name) {
-    size_t reported_len = 0;
-    size_t configured_len = 0;
-
     if (!reported_name || !configured_name) {
         return 0;
     }
-    if (strcmp(reported_name, configured_name) == 0) {
-        return 1;
-    }
-    reported_len = strlen(reported_name);
-    configured_len = strlen(configured_name);
-    return reported_len >= configured_len &&
-           strcmp(reported_name + reported_len - configured_len, configured_name) == 0;
+    return strcmp(reported_name, configured_name) == 0;
 }
 
 /*
@@ -337,18 +330,6 @@ static int rtsp_output_send_video_packet(RtspOutputImpl *impl, const MediaPacket
     return MEDIA_OK;
 }
 
-/* 共享 RTSP 服务线程入口：阻塞运行 rtspStartServer。 */
-static void *shared_rtsp_server_thread(void *arg) {
-    RtspSharedServer *shared = (RtspSharedServer *)arg;
-    util_set_thread_name("rtsp-server");
-    rtspStartServer(shared->auth_enable,
-                    shared->server_ip,
-                    shared->server_port,
-                    shared->user,
-                    shared->password);
-    return NULL;
-}
-
 /* 校验新 output 的 server 参数是否与共享 server 一致。 */
 static int shared_rtsp_config_compatible(const MediaOutputRtspConfig *cfg) {
     if (!cfg) {
@@ -374,7 +355,7 @@ static int shared_rtsp_config_compatible(const MediaOutputRtspConfig *cfg) {
 
 /**
  * @description: 管理“共享 RTSP 服务器进程内实例”
- * 第一次调用：启动 RTSP 模块 + 起 server 线程（监听 ip:port）
+ * 第一次调用：启动 RTSP 模块，等待库确认 ip:port 已监听
  * 后续调用：不重复启动，只增加引用计数
  * 并检查新 output 的 server 参数是否和已启动的一致（端口/鉴权等）
  * 确保 main/sub 共用同一个 8554 服务端
@@ -385,6 +366,7 @@ static int shared_rtsp_config_compatible(const MediaOutputRtspConfig *cfg) {
 /* 获取共享 RTSP server 引用；返回 MEDIA_OK 或统一错误码。 */
 static int shared_rtsp_server_acquire(const MediaOutputRtspConfig *cfg) {
     int ret = 0;
+    RtspServerConfig server_config = RTSP_SERVER_CONFIG_INIT;
     pthread_mutex_lock(&g_rtsp_shared_lock);
 
     if (g_rtsp_shared_ref_count == 0) {
@@ -405,10 +387,15 @@ static int shared_rtsp_server_acquire(const MediaOutputRtspConfig *cfg) {
         rtspSetRtcpReportCallback(rtsp_output_handle_rtcp_report, NULL);
         g_rtsp_shared_server.module_ready = 1;
         g_rtsp_shared_server.in_use = 1;
-        /* 启动rtsp服务线程 */
-        ret = pthread_create(&g_rtsp_shared_server.server_thread, NULL, shared_rtsp_server_thread, &g_rtsp_shared_server);
+        /* 初始化宏负责结构体大小及预留字段；库托管服务线程并确认监听成功。 */
+        server_config.server_ip = cfg->server_ip;
+        server_config.server_port = cfg->server_port;
+        server_config.auth_enable = cfg->auth_enable;
+        server_config.user = cfg->user;
+        server_config.password = cfg->password;
+        ret = rtspStartServerAsync(&server_config);
         if (ret != 0) {
-            LOG_ERROR("shared_rtsp_server_acquire failed: pthread_create ret=%d ip=%s port=%d",
+            LOG_ERROR("shared_rtsp_server_acquire failed: listen/start ret=%d ip=%s port=%d",
                       ret,
                       cfg->server_ip ? cfg->server_ip : "unknown",
                       cfg->server_port);
@@ -417,7 +404,6 @@ static int shared_rtsp_server_acquire(const MediaOutputRtspConfig *cfg) {
             pthread_mutex_unlock(&g_rtsp_shared_lock);
             return MEDIA_ERR;
         }
-        g_rtsp_shared_server.server_started = 1;
     } else if (!shared_rtsp_config_compatible(cfg)) {
         LOG_ERROR("RTSP shared server config conflict: expect %s:%d auth=%d user=%s",
                   g_rtsp_shared_server.server_ip,
@@ -444,10 +430,8 @@ static void shared_rtsp_server_release(void) {
 
     g_rtsp_shared_ref_count--;
     if (g_rtsp_shared_ref_count == 0) {
+        /* 返回时库内部线程和回调均已结束，之后才能释放模块资源。 */
         rtspStopServer();
-        if (g_rtsp_shared_server.server_started) {
-            pthread_join(g_rtsp_shared_server.server_thread, NULL);
-        }
         if (g_rtsp_shared_server.module_ready) {
             rtspSetRtcpReportCallback(NULL, NULL);
             rtspModuleDel();
