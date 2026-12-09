@@ -61,7 +61,7 @@ typedef struct {
  */
 typedef struct {
     const char *name;         /* 输出通道名称，用于日志和统计。 */
-    const char *session_name; /* RTSP URL 中的 session 名称。 */
+    const char *session_name; /* 已注册媒体流的 URL 路径，沿用现有配置字段名。 */
     const char *server_ip;    /* RTSP 服务监听地址。 */
     int server_port;          /* RTSP 服务监听端口。 */
     int auth_enable;          /* 是否启用 RTSP 鉴权。 */

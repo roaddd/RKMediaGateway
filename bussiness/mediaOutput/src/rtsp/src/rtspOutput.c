@@ -21,7 +21,7 @@
 #include "util.h"
 
 #define DEFAULT_RTSP_OUTPUT_NAME "rtsp"
-#define DEFAULT_RTSP_SESSION "live"
+#define DEFAULT_RTSP_STREAM_PATH "live"
 #define DEFAULT_RTSP_IP "0.0.0.0"
 #define DEFAULT_RTSP_PORT 8554
 #define DEFAULT_RTSP_USER "admin"
@@ -40,12 +40,11 @@ typedef struct {
 
 typedef struct {
     MediaOutputRtspConfig config;         /* 当前 output 的配置副本。 */
-    void *session;                 /* 当前 output 绑定的 RTSP session。 */
+    RtspStream *stream;            /* 当前输出绑定的 RTSP 媒体流句柄。 */
     int shared_server_acquired;    /* 是否已持有共享服务引用计数。 */
-    int last_client_count;         /* 上一次观察到的 RTSP 总客户端数。 */
-    atomic_int pending_external_idr;                        /* 新客户端接入后的一次性 IDR 请求标记。 */
+    atomic_ullong pending_play_ts_plus_one;                /* 待消费的播放通知时间加 1，0 表示没有请求。 */
     atomic_int awaiting_first_keyframe_after_external_idr;  /* 已请求外部IDR，等待首个关键帧发出。 */
-    atomic_ullong new_client_detect_ts_us;                 /* 检测到新客户端接入时刻。 */
+    atomic_ullong idr_play_ts_us;                          /* 本次 IDR 对应的播放通知时间。 */
     atomic_ullong external_idr_request_ts_us;              /* 外部IDR请求被消费并准备向编码器请求时刻。 */
     int unsupported_audio_warned;                           /* 避免不支持的音频格式反复刷日志。 */
 } RtspOutputImpl;
@@ -67,36 +66,17 @@ static uint64_t now_us(void) {
 #endif
 }
 
-/* 查询当前 output 对应 session 的客户端数，不可用时返回 -1。 */
-static int query_rtsp_session_client_count(void *session) {
-    return rtspSessionGetClientNum(session);
-}
-
-/*
- * 轮询“当前 session 的客户端总数是否上升”。
- * 只要该 session 新增观看端，就置位外部 IDR 请求。
- * 这样可避免 live_main 与 live_sub 之间互相误触发关键帧。
+/**
+ * @brief 为当前输出记录一条等待编码线程消费的播放通知。
+ * @param stream 产生通知的流，注册时已经与当前输出绑定。
+ * @param userdata 绑定到此流的 RtspOutputImpl。
+ * @note 在 RTSP 握手线程调用；短时间内多个客户端的请求可以合并为一次 IDR。
  */
-static void rtsp_output_probe_new_client(RtspOutputImpl *impl) {
-    int cur_count;
-    uint64_t detect_ts_us;
-    if (!impl || !impl->session) {
-        return;
-    }
-    cur_count = query_rtsp_session_client_count(impl->session);
-    if (cur_count < 0) {
-        return;
-    }
-    if (cur_count > impl->last_client_count && cur_count > 0) {
-        detect_ts_us = now_us();
-        atomic_store(&impl->new_client_detect_ts_us, detect_ts_us);
-        atomic_store(&impl->pending_external_idr, 1);
-        printf("[E2E] event=new_client_detected session=%s clients=%d ts_us=%" PRIu64 "\n",
-               impl->config.session_name ? impl->config.session_name : "unknown",
-               cur_count,
-               detect_ts_us);
-    }
-    impl->last_client_count = cur_count;
+static void rtsp_output_on_play(RtspStream *stream, void *userdata) {
+    RtspOutputImpl *impl = (RtspOutputImpl *)userdata;
+    (void)stream;
+
+    atomic_store(&impl->pending_play_ts_plus_one, now_us() + 1);
 }
 
 /* 安全复制字符串到固定长度缓冲区，保证以 '\0' 结束。 */
@@ -124,7 +104,7 @@ static int string_equals(const char *a, const char *b) {
 }
 
 /* 流路径由 RTSP server 原样上报，精确匹配，避免后缀相同的流串扰。 */
-static int rtsp_session_name_matches(const char *reported_name, const char *configured_name) {
+static int rtsp_stream_path_matches(const char *reported_name, const char *configured_name) {
     if (!reported_name || !configured_name) {
         return 0;
     }
@@ -133,7 +113,7 @@ static int rtsp_session_name_matches(const char *reported_name, const char *conf
 
 /*
  * 将当前 RTSP output 注册为 RTCP RR 反馈接收目标。
- * 回调来源是 simple-rtsp-server 的库级通知，output 层负责按 session 再分发到业务层回调。
+ * 回调来源是 simple-rtsp-server 的库级通知，输出层按媒体流分发到业务层回调。
  */
 static void rtsp_output_register_feedback_target(RtspOutputImpl *impl) {
     int i = 0;
@@ -157,7 +137,7 @@ static void rtsp_output_register_feedback_target(RtspOutputImpl *impl) {
     pthread_mutex_unlock(&g_rtsp_feedback_lock);
 }
 
-/* 从 RTCP RR 反馈目标表中移除当前 output，避免 session 删除后仍收到异步反馈。 */
+/* 从 RTCP RR 反馈目标表移除当前输出，避免媒体流删除后仍收到异步反馈。 */
 static void rtsp_output_unregister_feedback_target(RtspOutputImpl *impl) {
     int i = 0;
 
@@ -192,7 +172,7 @@ static void rtsp_output_handle_rtcp_report(const RtspRtcpReceiverReport *report,
         if (!impl || !impl->config.feedback_holder || !impl->config.feedback_holder->callback) {
             continue;
         }
-        if (!rtsp_session_name_matches(report->session_name, impl->config.session_name)) {
+        if (!rtsp_stream_path_matches(report->session_name, impl->config.session_name)) {
             continue;
         }
         memset(&feedback, 0, sizeof(feedback));
@@ -226,8 +206,8 @@ static int rtsp_output_send_audio_packet(RtspOutputImpl *impl, const MediaPacket
     frame.data = (uint8_t *)packet->buffer->data;
     frame.data_len = (int)packet->buffer->size;
     frame.pts_us = packet->pts_us; /* 这个pts_us是DBUF的时间，rtp_ts = pts_us * 90000ULL / 1000000ULL; */
-    if (sessionSendAudioFrame(impl->session, &frame) < 0) {
-        LOG_ERROR("rtsp_output_send_audio_packet failed: sessionSendAudioFrame size=%zu frame=%" PRIu64,
+    if (rtspStreamSendAudioFrame(impl->stream, &frame) < 0) {
+        LOG_ERROR("rtsp_output_send_audio_packet failed: rtspStreamSendAudioFrame size=%zu frame=%" PRIu64,
                   packet->buffer->size,
                   packet->frame_id);
         return MEDIA_ERR;
@@ -264,12 +244,12 @@ static int rtsp_output_add_audio_track(RtspOutputImpl *impl) {
         return MEDIA_OK;
     }
 
-    if (sessionAddAudio(impl->session,
+    if (rtspStreamAddAudio(impl->stream,
                         rtsp_audio_type,
                         aac_object_type,
                         sample_rate,
                         channels) < 0) {
-        LOG_ERROR("rtsp_output_start failed: sessionAddAudio session=%s codec=%d sample_rate=%d channels=%d",
+        LOG_ERROR("rtsp_output_start failed: rtspStreamAddAudio session=%s codec=%d sample_rate=%d channels=%d",
                   impl->config.session_name ? impl->config.session_name : "unknown",
                   codec,
                   sample_rate,
@@ -292,7 +272,7 @@ static void rtsp_output_report_first_keyframe_after_idr(RtspOutputImpl *impl, co
     }
 
     now = now_us();
-    detect_ts = atomic_load(&impl->new_client_detect_ts_us);
+    detect_ts = atomic_load(&impl->idr_play_ts_us);
     idr_req_ts = atomic_load(&impl->external_idr_request_ts_us);
     detect_to_idr_req = (detect_ts > 0 && now >= detect_ts) ? (now - detect_ts) : 0;
     idr_req_to_send = (idr_req_ts > 0 && now >= idr_req_ts) ? (now - idr_req_ts) : 0;
@@ -315,7 +295,6 @@ static int rtsp_output_send_video_packet(RtspOutputImpl *impl, const MediaPacket
         return MEDIA_OK;
     }
 
-    rtsp_output_probe_new_client(impl);
     rtsp_output_report_first_keyframe_after_idr(impl, packet);
     /*
      * 这里不要拆 Annex-B。rtsp-server 需要完整 access unit，
@@ -324,7 +303,7 @@ static int rtsp_output_send_video_packet(RtspOutputImpl *impl, const MediaPacket
     frame.data = (uint8_t *)packet->buffer->data;
     frame.data_len = (int)packet->buffer->size;
     frame.pts_us = packet->pts_us;
-    ret = sessionSendVideoFrame(impl->session, &frame);
+    ret = rtspStreamSendVideoFrame(impl->stream, &frame);
     if (ret < 0)
         return MEDIA_ERR;
     return MEDIA_OK;
@@ -442,7 +421,7 @@ static void shared_rtsp_server_release(void) {
     pthread_mutex_unlock(&g_rtsp_shared_lock);
 }
 
-/* output 启动：挂载共享 server，并创建当前 output 的 session；返回 MEDIA_OK 或统一错误码。 */
+/** @brief 启用共享 RTSP 服务并注册当前输出的媒体流。 */
 static int rtsp_output_start(MediaOutput *output) {
     RtspOutputImpl *impl = (RtspOutputImpl *)output->impl;
     if (!impl) {
@@ -459,40 +438,36 @@ static int rtsp_output_start(MediaOutput *output) {
     }
     impl->shared_server_acquired = 1;
 
-    /* 创建 RTSP 会话 */
-    impl->session = rtspAddSession(impl->config.session_name);
-    if (!impl->session) {
-        LOG_ERROR("rtsp_output_start failed: rtspAddSession session=%s",
+    /* 先重置状态，再将流和回调一起发布，避免清除刚送到的播放通知。 */
+    atomic_store(&impl->pending_play_ts_plus_one, 0);
+    atomic_store(&impl->awaiting_first_keyframe_after_external_idr, 0);
+    atomic_store(&impl->idr_play_ts_us, 0);
+    atomic_store(&impl->external_idr_request_ts_us, 0);
+    impl->stream = rtspAddStreamWithPlayCallback(impl->config.session_name, rtsp_output_on_play, impl);
+    if (!impl->stream) {
+        LOG_ERROR("rtsp_output_start failed: register RTSP stream session=%s",
                   impl->config.session_name ? impl->config.session_name : "unknown");
         shared_rtsp_server_release();
         impl->shared_server_acquired = 0;
         return MEDIA_ERR;
     }
     if (rtsp_output_add_audio_track(impl) != MEDIA_OK) {
-        rtspDelSession(impl->session);
-        impl->session = NULL;
+        rtspDelStream(impl->stream);
+        impl->stream = NULL;
         shared_rtsp_server_release();
         impl->shared_server_acquired = 0;
         return MEDIA_ERR;
     }
-    /* 当前session添加视频流 */
-    if (sessionAddVideo(impl->session, VIDEO_H264) < 0) {
-        LOG_ERROR("rtsp_output_start failed: sessionAddVideo session=%s codec=H264",
+    /* 为当前媒体流添加视频轨道。 */
+    if (rtspStreamAddVideo(impl->stream, VIDEO_H264) < 0) {
+        LOG_ERROR("rtsp_output_start failed: rtspStreamAddVideo session=%s codec=H264",
                   impl->config.session_name ? impl->config.session_name : "unknown");
-        rtspDelSession(impl->session);
-        impl->session = NULL;
+        rtspDelStream(impl->stream);
+        impl->stream = NULL;
         shared_rtsp_server_release();
         impl->shared_server_acquired = 0;
         return MEDIA_ERR;
     }
-    impl->last_client_count = query_rtsp_session_client_count(impl->session);
-    if (impl->last_client_count < 0) {
-        impl->last_client_count = 0;
-    }
-    atomic_store(&impl->pending_external_idr, 0);
-    atomic_store(&impl->awaiting_first_keyframe_after_external_idr, 0);
-    atomic_store(&impl->new_client_detect_ts_us, 0);
-    atomic_store(&impl->external_idr_request_ts_us, 0);
     rtsp_output_register_feedback_target(impl);
 
     printf("[INFO] RTSP output ready: rtsp://%s:%d/%s\n",
@@ -503,14 +478,14 @@ static int rtsp_output_start(MediaOutput *output) {
 }
 
 /*
- * RTSP 的 protocol_ready 状态：RTSP Server 中的媒体 Session 已创建，
+ * RTSP 的 protocol_ready 状态：当前媒体流已注册，
  * send_packet 可以把媒体交给服务器分发。该状态不表示已有 RTSP 客户端连接，
  * 实际客户端数量和播放状态由 RTSP Server 内部维护。
  */
 static int rtsp_output_connect(MediaOutput *output) {
     RtspOutputImpl *impl = (RtspOutputImpl *)output->impl;
-    if (!impl || !impl->session) {
-        LOG_ERROR("rtsp_output_connect failed: session is NULL");
+    if (!impl || !impl->stream) {
+        LOG_ERROR("rtsp_output_connect failed: stream is NULL");
         return MEDIA_ERR_NOT_READY;
     }
     return MEDIA_OK;
@@ -520,9 +495,9 @@ static int rtsp_output_connect(MediaOutput *output) {
 static int rtsp_output_send_packet(MediaOutput *output, const MediaPacket *packet) {
     RtspOutputImpl *impl = (RtspOutputImpl *)output->impl;
 
-    if (!impl || !impl->session || !packet || !packet->buffer) {
+    if (!impl || !impl->stream || !packet || !packet->buffer) {
         LOG_ERROR("rtsp_output_send_packet failed: invalid args session_ready=%d packet=%p buffer=%p",
-                  (impl && impl->session) ? 1 : 0,
+                  (impl && impl->stream) ? 1 : 0,
                   (void *)packet,
                   (void *)(packet ? packet->buffer : NULL));
         return MEDIA_ERR_INVALID_PARAM;
@@ -537,7 +512,7 @@ static int rtsp_output_send_packet(MediaOutput *output, const MediaPacket *packe
     return MEDIA_OK;
 }
 
-/* 设置 RTSP session 的视频 RTP 包级 pacer；返回 MEDIA_OK 或统一错误码。 */
+/** @brief 设置当前 RTSP 媒体流的视频 RTP 包级 pacer。 */
 static int rtsp_output_set_video_pacer(MediaOutput *output, MediaOutputPacerMode mode, int pacing_rate_bps) {
     RtspOutputImpl *impl = NULL;
     RtspVideoPacerMode rtsp_mode = RTSP_VIDEO_PACER_DISABLED;
@@ -570,15 +545,15 @@ static int rtsp_output_set_video_pacer(MediaOutput *output, MediaOutputPacerMode
     }
 
     impl = (RtspOutputImpl *)output->impl;
-    if (!impl || !impl->session) {
+    if (!impl || !impl->stream) {
         /*
-         * session 未创建时不能缓存为已应用；返回失败让通用层保留旧值，
+         * 媒体流未注册时不能缓存为已应用；返回失败让通用层保留旧值，
          * 后续 output start 后 gateway 主循环会继续下发当前 pacing 目标。
          */
-        LOG_ERROR("session is NULL");
+        LOG_ERROR("stream is NULL");
         return MEDIA_ERR_NOT_READY;
     }
-    if (rtspSetSessionVideoPacer(impl->session, rtsp_mode, pacing_rate_bps) != 0) {
+    if (rtspStreamSetVideoPacer(impl->stream, rtsp_mode, pacing_rate_bps) != 0) {
         LOG_ERROR("session=%s enabled=%d rate=%d",
                   impl->config.session_name ? impl->config.session_name : "unknown",
                   enabled,
@@ -592,7 +567,7 @@ static int rtsp_output_set_video_pacer(MediaOutput *output, MediaOutputPacerMode
     return MEDIA_OK;
 }
 
-/* 查询当前 RTSP session 的视频 RTP pacer 调试统计。 */
+/** @brief 查询当前 RTSP 媒体流的视频 RTP pacer 调试统计。 */
 static int rtsp_output_get_video_pacer_stats(MediaOutput *output, MediaOutputPacerStats *stats) {
     RtspOutputImpl *impl = NULL;
     RtspVideoPacerStats rtsp_stats = {0};
@@ -607,12 +582,12 @@ static int rtsp_output_get_video_pacer_stats(MediaOutput *output, MediaOutputPac
 
     memset(stats, 0, sizeof(*stats));
     impl = (RtspOutputImpl *)output->impl;
-    if (!impl || !impl->session) {
-        LOG_ERROR("rtsp_output_get_video_pacer_stats failed: session is NULL");
+    if (!impl || !impl->stream) {
+        LOG_ERROR("rtsp_output_get_video_pacer_stats failed: stream is NULL");
         return MEDIA_ERR_NOT_READY;
     }
 
-    if (rtspGetSessionVideoPacerStats(impl->session, &rtsp_stats) != 0) {
+    if (rtspStreamGetVideoPacerStats(impl->stream, &rtsp_stats) != 0) {
         LOG_ERROR("rtsp_output_get_video_pacer_stats failed: session=%s",
                   impl->config.session_name ? impl->config.session_name : "unknown");
         return MEDIA_ERR;
@@ -667,16 +642,16 @@ static void rtsp_output_disconnect(MediaOutput *output) {
     (void)output;
 }
 
-/* output 停止：先删 session，再释放共享 server 引用。 */
+/** @brief 删除当前流并等待其播放回调结束，再释放共享服务引用。 */
 static void rtsp_output_stop(MediaOutput *output) {
     RtspOutputImpl *impl = (RtspOutputImpl *)output->impl;
     if (!impl) {
         return;
     }
-    if (impl->session) {
+    if (impl->stream) {
         rtsp_output_unregister_feedback_target(impl);
-        rtspDelSession(impl->session);
-        impl->session = NULL;
+        rtspDelStream(impl->stream);
+        impl->stream = NULL;
     }
     if (impl->shared_server_acquired) {
         shared_rtsp_server_release();
@@ -740,7 +715,7 @@ int media_output_setup_rtsp(MediaOutput *output, const MediaOutputRtspConfig *co
         impl->config.name = DEFAULT_RTSP_OUTPUT_NAME;
     }
     if (!impl->config.session_name) {
-        impl->config.session_name = DEFAULT_RTSP_SESSION;
+        impl->config.session_name = DEFAULT_RTSP_STREAM_PATH;
     }
     if (!impl->config.server_ip) {
         impl->config.server_ip = DEFAULT_RTSP_IP;
@@ -772,6 +747,7 @@ int media_output_setup_rtsp(MediaOutput *output, const MediaOutputRtspConfig *co
     return MEDIA_OK;
 }
 
+/** @brief 由媒体管线消费一次播放通知，并开始记录本次 IDR 的时延。 */
 int media_output_rtsp_consume_external_idr_request(MediaOutput *output) {
     RtspOutputImpl *impl;
     uint64_t now;
@@ -780,15 +756,17 @@ int media_output_rtsp_consume_external_idr_request(MediaOutput *output) {
         return 0;
     }
     impl = (RtspOutputImpl *)output->impl;
-    if (!impl || !impl->session) {
+    if (!impl || !impl->stream) {
         return 0;
     }
-    /* exchange 保证“同一次接入事件”只消费一次。 */
-    if (!atomic_exchange(&impl->pending_external_idr, 0)) {
+    /* 原子取出通知时间，消费期间到达的下一次通知会留给后续调用。 */
+    uint64_t pending = atomic_exchange(&impl->pending_play_ts_plus_one, 0);
+    if (pending == 0) {
         return 0;
     }
     now = now_us();
-    detect_ts = atomic_load(&impl->new_client_detect_ts_us);
+    detect_ts = pending - 1;
+    atomic_store(&impl->idr_play_ts_us, detect_ts);
     atomic_store(&impl->external_idr_request_ts_us, now);
     atomic_store(&impl->awaiting_first_keyframe_after_external_idr, 1);
     printf("[E2E] event=external_idr_requested session=%s detect_to_idr_req_us=%" PRIu64 " ts_us=%" PRIu64 "\n",

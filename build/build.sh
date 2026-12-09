@@ -72,8 +72,10 @@ else
     echo -e "${YELLOW}Using host compiler${NC}"
 fi
 
-echo "Running: ${cmake_cmd}"
-${cmake_cmd}
+# 默认链接依赖目录里的 RTSP 库，同时覆盖已有构建目录缓存的源码路径。
+rtsp_source_arg="-DRTSP_SERVER_SOURCE_DIR:PATH=${RTSP_SERVER_SOURCE_DIR:-}"
+echo "Running: ${cmake_cmd} ${rtsp_source_arg}"
+${cmake_cmd} "${rtsp_source_arg}"
 if [ $? -ne 0 ]; then
     echo -e "${RED}CMake configure failed${NC}"
     exit 1

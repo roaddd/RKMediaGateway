@@ -45,7 +45,6 @@ include_directories(${PROJECT_SOURCE_DIR}/bussiness/common/threadMessageQueue/in
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/common/debugCommand/inc)
 include_directories(${PROJECT_SOURCE_DIR}/communication/websocket/inc)
 include_directories(SYSTEM ${PROJECT_SOURCE_DIR}/thirdparty/mpp/inc)
-include_directories(SYSTEM ${PROJECT_SOURCE_DIR}/thirdparty/rtspServer/inc)
 include_directories(SYSTEM ${PROJECT_SOURCE_DIR}/thirdparty/rtmp/inc)
 include_directories(SYSTEM ${PROJECT_SOURCE_DIR}/thirdparty/osip/inc)
 
@@ -53,15 +52,21 @@ set(THIRDPARTY_MPP_LIB_DIR ${PROJECT_SOURCE_DIR}/thirdparty/mpp/lib)
 set(THIRDPARTY_RTMP_ROOT ${PROJECT_SOURCE_DIR}/thirdparty/rtmp)
 set(THIRDPARTY_RTMP_INC_DIR ${THIRDPARTY_RTMP_ROOT}/inc)
 set(THIRDPARTY_RTMP_LIB_DIR ${THIRDPARTY_RTMP_ROOT}/lib)
-set(THIRDPARTY_RTSP_LIB_DIR ${PROJECT_SOURCE_DIR}/thirdparty/rtspServer/lib)
-set(RTSP_SERVER_SOURCE_DIR "${PROJECT_SOURCE_DIR}/../simple-rtsp-server" CACHE PATH
-    "RTSP server source matching the gateway API; empty uses a rebuilt installed library")
-# 默认从配套源码构建协议库，避免新接口与旧版预编译库混用。
+set(THIRDPARTY_RTSP_DIR "${PROJECT_SOURCE_DIR}/thirdparty/rtspServer")
+set(RTSP_SERVER_SOURCE_DIR "" CACHE PATH
+    "Optional RTSP server source tree; empty uses the staged RTSP dependency")
+# 默认使用依赖目录中配套的头文件和库，联调时可显式指定源码目录。
 if(RTSP_SERVER_SOURCE_DIR)
     if(NOT EXISTS "${RTSP_SERVER_SOURCE_DIR}/CMakeLists.txt")
         message(FATAL_ERROR "Set RTSP_SERVER_SOURCE_DIR to the managed-lifecycle RTSP server source")
     endif()
     add_subdirectory("${RTSP_SERVER_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/rtsp-server" EXCLUDE_FROM_ALL)
+else()
+    add_library(rtsp_server SHARED IMPORTED)
+    set_target_properties(rtsp_server PROPERTIES
+        IMPORTED_LOCATION "${THIRDPARTY_RTSP_DIR}/lib/librtsp_server.so"
+        INTERFACE_INCLUDE_DIRECTORIES "${THIRDPARTY_RTSP_DIR}/inc"
+    )
 endif()
 set(THIRDPARTY_LOGGER_LIB_DIR ${PROJECT_SOURCE_DIR}/thirdparty/logger/lib)
 set(THIRDPARTY_EXOSIP_ROOT ${PROJECT_SOURCE_DIR}/thirdparty/exosip)
@@ -94,7 +99,6 @@ include_directories(${EXOSIP_COMPAT_INCLUDE_DIR})
 include_directories(${OPENSSL_COMPAT_INCLUDE_DIR})
 link_directories(${THIRDPARTY_MPP_LIB_DIR})
 link_directories(${THIRDPARTY_RTMP_LIB_DIR})
-link_directories(${THIRDPARTY_RTSP_LIB_DIR})
 link_directories(${THIRDPARTY_LOGGER_LIB_DIR})
 link_directories(${THIRDPARTY_EXOSIP_LIB_DIR})
 link_directories(${THIRDPARTY_OSIP_LIB_DIR})
