@@ -761,6 +761,16 @@ static int webrtc_output_get_audio_capabilities(const MediaOutput *output,
     return MEDIA_OK;
 }
 
+/*
+ * 没有浏览会话时音频无处发送。会话进入端点后就恢复上游编码，
+ * 让音轨完成协商后可以接收实时 PCM 对应的编码包。
+ */
+static int webrtc_output_needs_audio(const MediaOutput *output)
+{
+    const WebRtcOutputImpl *impl = static_cast<const WebRtcOutputImpl *>(output->impl);
+    return impl && impl->endpoint && impl->endpoint->sessionCount() > 0;
+}
+
 static const MediaOutputVTable g_webrtc_output_vtable = {
     webrtc_output_start,
     webrtc_output_connect,
@@ -769,7 +779,8 @@ static const MediaOutputVTable g_webrtc_output_vtable = {
     webrtc_output_stop,
     NULL,
     NULL,
-    webrtc_output_get_audio_capabilities
+    webrtc_output_get_audio_capabilities,
+    webrtc_output_needs_audio
 };
 
 /*

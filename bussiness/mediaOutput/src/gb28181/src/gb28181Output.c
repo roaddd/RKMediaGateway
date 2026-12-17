@@ -273,7 +273,8 @@ int media_output_setup_gb28181(MediaOutput *output, const MediaOutputGb28181Conf
         gb28181_output_stop,
         NULL,
         NULL,
-        gb28181_output_get_audio_capabilities
+        gb28181_output_get_audio_capabilities,
+        NULL
     };
     MediaOutputChannelConfig output_config;
     Gb28181OutputImpl *impl = NULL;

@@ -488,6 +488,15 @@ int media_output_start(MediaOutput *output)
     return MEDIA_OK;
 }
 
+int media_output_needs_audio(const MediaOutput *output)
+{
+    if (!output || !output->vtable)
+        return 0;
+    if (output->vtable->needs_audio)
+        return output->vtable->needs_audio(output);
+    return 1;
+}
+
 /**
  * @description: 通过协议回调查询输出通道真实支持的音频编码集合。
  */

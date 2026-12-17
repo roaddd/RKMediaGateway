@@ -350,6 +350,7 @@ typedef struct {
     int (*set_video_pacer)(MediaOutput *output, MediaOutputPacerMode mode, int pacing_rate_bps); /* 设置视频 RTP 包级 pacer；不支持的协议可为空。 */
     int (*get_video_pacer_stats)(MediaOutput *output, MediaOutputPacerStats *stats); /* 获取视频 RTP pacer 调试统计；不支持的协议可为空。 */
     int (*get_audio_capabilities)(const MediaOutput *output, MediaOutputAudioCapabilities *capabilities); /* 查询协议当前真实支持的音频编码集合。 */
+    int (*needs_audio)(const MediaOutput *output); /* 可选。由协议判断当前是否需要上游继续编码音频。 */
 } MediaOutputVTable;
 
 /**
@@ -410,6 +411,13 @@ int media_output_start(MediaOutput *output);
  */
 int media_output_get_audio_capabilities(const MediaOutput *output,
                                         MediaOutputAudioCapabilities *capabilities);
+
+/**
+ * @brief 查询已启动的输出通道是否需要上游编码音频。
+ * @details 调用期间输出通道的生命周期由网关保证。未实现需求查询的协议默认需要音频。
+ * @return 1 表示需要音频，0 表示当前可跳过该通道的音频编码。
+ */
+int media_output_needs_audio(const MediaOutput *output);
 
 /**
  * @description: 校验指定音频编码及其关键参数是否能够发送到该协议输出。

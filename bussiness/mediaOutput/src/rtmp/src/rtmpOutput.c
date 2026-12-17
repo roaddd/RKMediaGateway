@@ -932,7 +932,8 @@ int media_output_setup_rtmp(MediaOutput *output, const MediaOutputRtmpConfig *co
         rtmp_output_stop,
         NULL,
         NULL,
-        rtmp_output_get_audio_capabilities
+        rtmp_output_get_audio_capabilities,
+        NULL
     };
     MediaOutputChannelConfig output_config;
     RtmpOutputImpl *impl;

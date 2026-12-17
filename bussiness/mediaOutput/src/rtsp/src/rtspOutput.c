@@ -670,7 +670,8 @@ int media_output_setup_rtsp(MediaOutput *output, const MediaOutputRtspConfig *co
         rtsp_output_stop,
         rtsp_output_set_video_pacer,
         rtsp_output_get_video_pacer_stats,
-        rtsp_output_get_audio_capabilities
+        rtsp_output_get_audio_capabilities,
+        NULL
     };
     MediaOutputChannelConfig output_config;
     RtspOutputImpl *impl;

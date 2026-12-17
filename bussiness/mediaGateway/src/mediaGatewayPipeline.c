@@ -1088,7 +1088,7 @@ static void *video_encode_thread_main(void *arg)
 }
 
 /**
- * @description: 音频 worker 将同一原始 PCM 帧依次送入全部去重编码组。
+ * @description: 音频 worker 将同一批 PCM 交给各去重编码组，编码组按输出需求处理。
  *
  * 声道选择和采样率适配由 AudioEncoderManager 内部完成；worker 只负责等待帧源、
  * 枚举编码组和保证源 ring slot 在所有同步编码调用完成前保持有效。

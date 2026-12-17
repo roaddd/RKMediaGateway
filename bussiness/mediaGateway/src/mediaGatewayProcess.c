@@ -781,8 +781,22 @@ static int enqueue_audio_packet(MediaGatewayCtx *ctx,
     return result;
 }
 
+/* 同一编码组可被多个输出共用，只要有一个输出需要音频就应继续编码。 */
+static int audio_encoder_group_needs_pcm(const MediaGatewayCtx *ctx,
+                                         AudioEncoderRuntimeGroupId group_id)
+{
+    for (int i = 0; i < ctx->output.count; ++i)
+    {
+        const MediaGatewayOutputChannelRuntime *channel = &ctx->output.channels[i];
+        if (channel->audio_encoder_group_id == group_id &&
+            media_output_needs_audio(&channel->output))
+            return 1;
+    }
+    return 0;
+}
+
 /**
- * @description: 使用指定的去重编码组处理一帧 PCM，并投递到绑定该组的全部输出。
+ * @description: 为有输出需求的编码组处理一批 PCM，并投递到绑定该组的输出。
  */
 int media_gateway_process_audio_group(MediaGatewayCtx *ctx,
                                       const AudioFrame *frame,
@@ -839,6 +853,10 @@ int media_gateway_process_audio_group(MediaGatewayCtx *ctx,
         return -1;
     }
     group_stats = &ctx->metrics.throughput.audio_groups[stats_index];
+
+    /* 当前批次由帧源正常释放。消费者出现后，后续实时批次会重新进入编码器。 */
+    if (!audio_encoder_group_needs_pcm(ctx, group_id))
+        return 0;
 
     /*
      * 首轮 encode() 追加本批 PCM，后续 drain() 只处理已缓存的样本。
