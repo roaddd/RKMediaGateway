@@ -4,13 +4,6 @@
  *
  * 上层提供完整编码帧并控制流生命周期；库负责协议协商、网络分发和内部线程回收。
  */
-/**
- * @file rtsp_server_api.h
- * @brief RTSP server 对外 C 接口。
- *
- * 上层通过本文件注册媒体流、添加音视频轨道、发送编码帧，
- * 并接收 RTCP Receiver Report 网络反馈。
- */
 #ifndef _RTSP_SERVER_API_H_
 #define _RTSP_SERVER_API_H_
 
@@ -106,7 +99,7 @@ typedef struct RtspMediaFrame {
 
 /* RTCP Receiver Report 解析后的网络反馈快照，由 RTSP server 通过回调通知上层。 */
 typedef struct RtspRtcpReceiverReport {
-    const char *session_name;     /* 注册媒体流的 URL 路径，此处保留历史字段名。 */
+    const char *stream_path;      /* 注册媒体流的 URL 路径。 */
     const char *client_ip;        /* 反馈来源客户端 IP。 */
     int is_audio;                 /* 0 表示视频 RTCP，1 表示音频 RTCP。 */
     uint8_t fraction_lost;        /* RTCP RR fraction lost，0~255 对应 0~100%。 */
@@ -126,37 +119,49 @@ void rtspModuleDel(void);
 typedef struct rtsp_stream RtspStream;
 
 /**
- * @brief 注册一条 RTSP 媒体流，可在服务启动前调用。
- * @param stream_path 不带前导斜杠的非空 URL 路径，长度小于 100 字节，不能含空白、?、#。
- * @return 成功返回媒体流句柄，路径重复或注册失败时返回 NULL。
- */
-RtspStream *rtspAddStream(const char *stream_path);
-
-/**
- * @brief 删除媒体流并清理其客户端。
- * @param stream 注册接口返回的媒体流句柄。
- * @note 调用前须停止向此流送帧；返回后流句柄失效。
- */
-void rtspDelStream(RtspStream *stream);
-
-/**
  * @brief 客户端完成首次 PLAY 并注册到媒体流后收到的通知。
  * @param stream 本次播放对应的注册流，与注册接口返回的句柄相同。
  * @param userdata 注册此流时提供的应用上下文。
  */
 typedef void (*RtspStreamPlayCallback)(RtspStream *stream, void *userdata);
 
+/** @brief 音频轨道的 SDP 与 RTP 时钟配置。 */
+typedef struct {
+    enum AUDIO_e codec;   /* AUDIO_NONE 表示没有音频轨道。 */
+    int profile;          /* AAC profile 编号，1 表示 AAC-LC；PCMA 忽略此字段。 */
+    int sample_rate;      /* RTP 时钟频率，单位 Hz。 */
+    int channels;         /* 轨道的声道数。 */
+} RtspAudioTrackConfig;
+
+/** @brief 一次性描述媒体流路径、轨道和播放回调。 */
+typedef struct {
+    uint32_t struct_size;        /* 当前配置结构体的大小。 */
+    const char *stream_path;     /* 不带前导斜杠、短于 100 字节的 URL 路径。 */
+    enum VIDEO_e video_codec;    /* VIDEO_NONE 表示没有视频轨道。 */
+    RtspAudioTrackConfig audio;  /* 音频轨道配置。 */
+    RtspStreamPlayCallback on_play; /* 首次 PLAY 回调，可为 NULL。 */
+    void *userdata;              /* 回调上下文，由调用方持有。 */
+} RtspStreamConfig;
+
+/* 初始化结构体大小，并将音频轨道、视频轨道和回调设为空。 */
+#define RTSP_STREAM_CONFIG_INIT \
+    { (uint32_t)sizeof(RtspStreamConfig), 0, VIDEO_NONE, {AUDIO_NONE, 0, 0, 0}, 0, 0 }
+
 /**
- * @brief 注册媒体流，同时设置该流的新播放通知。
- * @param stream_path 注册路径，遵循 rtspAddStream 的约定。
- * @param callback 播放通知回调，可传 NULL。
- * @param userdata 回调的应用上下文，由调用方持有，至少保持到删除此流或销毁模块的调用返回。
- * @return 成功返回流句柄，失败返回 NULL。
- * @note 回调在握手线程执行，可能并发。请尽快返回，可查询流状态，禁止在回调内执行启停或删除操作。
- *       同一连接重复 PLAY 不触发通知。停服会等待正在执行的回调；重启后流的回调注册继续有效。
+ * @brief 原子注册一条带完整轨道配置的媒体流，模块初始化后可调用。
+ * @param config 使用 RTSP_STREAM_CONFIG_INIT 初始化，至少配置一个音视频轨道。
+ * @return 成功返回流句柄，路径重复、配置无效或资源不足时返回 NULL。
+ * @note 库复制路径和轨道配置。userdata 须有效至流删除或模块销毁返回。
+ *       回调由握手线程执行且可能并发，可查询流状态，但不得从回调内启停服务或删除流。
  */
-RtspStream *rtspAddStreamWithPlayCallback(const char *stream_path, RtspStreamPlayCallback callback,
-                                          void *userdata);
+RtspStream *rtspRegisterStream(const RtspStreamConfig *config);
+
+/**
+ * @brief 注销媒体流，等待在途 PLAY 回调并关闭其客户端连接。
+ * @param stream 注册接口返回的媒体流句柄。
+ * @note 调用前须停止向此流送帧；返回后流句柄失效。
+ */
+void rtspUnregisterStream(RtspStream *stream);
 
 /**
  * @brief 后台服务器启动配置。
@@ -191,10 +196,6 @@ void rtspStopServer(void);
 /* 注册 RTCP RR 反馈回调；传 NULL 可取消注册。 */
 void rtspSetRtcpReportCallback(RtspRtcpReportCallback callback, void *userdata);
 
-/** @brief 为指定媒体流配置视频轨道。 */
-int rtspStreamAddVideo(RtspStream *stream, enum VIDEO_e type);
-/** @brief 为指定媒体流配置音频轨道。 */
-int rtspStreamAddAudio(RtspStream *stream, enum AUDIO_e type, int profile, int sample_rate, int channels);
 /*
  * 设置指定媒体流的视频 RTP 包级 pacer。
  * mode 为 RTSP_VIDEO_PACER_DISABLED 表示关闭 pacer，此时忽略 pacing_rate_bps；

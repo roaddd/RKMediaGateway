@@ -582,3 +582,17 @@ extern "C" int audio_encoder_manager_encode(AudioEncoderManagerHandle *handle,
     }
     return 0;
 }
+
+/** @description: 从指定编码组提取一个编码包，输出视图的有效期与 encode 相同。 */
+extern "C" int audio_encoder_manager_drain(AudioEncoderManagerHandle *handle,
+                                           AudioEncoderRuntimeGroupId group_id,
+                                           AudioEncoderOutput *output)
+{
+    if (!handle || !output) {
+        LOG_ERROR("audio_encoder_manager_drain failed: invalid handle or output");
+        return -1;
+    }
+    *output = AudioEncoderOutput();
+    rkmedia::AudioEncoder *encoder = handle->manager.encoder(group_id);
+    return encoder ? encoder->drain(output) : -1;
+}

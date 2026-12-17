@@ -374,13 +374,13 @@ typedef struct {
     MediaCodecType codec;                                  /* 该运行时组输出的编码格式。 */
     int sample_rate;                                       /* 该运行时组输出采样率。 */
     int channels;                                          /* 该运行时组输出声道数。 */
-    uint64_t input_frames;                                 /* 累计送入该组的 PCM 帧数。 */
+    uint64_t input_frames;                                 /* 累计提交的 PCM 批数，每批只计一次。 */
     uint64_t encoded_packets;                              /* 累计产生的非空编码包数。 */
-    uint64_t empty_outputs;                                /* 编码成功但暂未产生输出的次数，例如 AAC 缓存输入。 */
-    uint64_t encode_failures;                              /* 累计编码或 PCM 适配失败次数。 */
-    uint64_t encoded_bytes;                                /* 累计编码输出字节数。 */
-    uint64_t encode_total_us;                              /* 累计编码耗时，包含 PCM 适配。 */
-    uint64_t encode_max_us;                                /* 单次最大编码耗时。 */
+    uint64_t empty_outputs;                                /* 首次提交成功且没有输出编码包的累计批数。 */
+    uint64_t encode_failures;                              /* encode 或 drain 调用失败的累计次数，包含 PCM 适配失败。 */
+    uint64_t encoded_bytes;                                /* 累计产出的压缩码流字节数。 */
+    uint64_t encode_total_us;                              /* encode 和 drain 的累计耗时，包含 PCM 适配，单位为微秒。 */
+    uint64_t encode_max_us;                                /* 单次 encode 或 drain 的最大耗时，单位为微秒。 */
 } MediaGatewayAudioEncoderGroupStats;
 
 typedef struct {

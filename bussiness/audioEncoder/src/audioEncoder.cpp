@@ -434,6 +434,11 @@ public:
         return 0;
     }
 
+    int drain(AudioEncoderOutput *output) override
+    {
+        return aac_encoder_drain(&ctx_, &output->data, &output->size, &output->pts_us, &output->codec);
+    }
+
 private:
     AacEncoderCtx ctx_;
 };

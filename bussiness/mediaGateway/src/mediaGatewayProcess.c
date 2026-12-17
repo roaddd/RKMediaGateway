@@ -798,6 +798,7 @@ int media_gateway_process_audio_group(MediaGatewayCtx *ctx,
     int encode_ret = 0;
     int lock_ret = 0;
     int ret = 0;
+    int new_input = 1;
 
     if (!ctx || !frame || !frame->data || frame->size == 0)
     {
@@ -823,20 +824,11 @@ int media_gateway_process_audio_group(MediaGatewayCtx *ctx,
                   frame->channels);
         return -1;
     }
-    encode_start_us = media_gateway_get_now_us();
     input.data = (const int16_t *)frame->data;
     input.samples_per_channel = frame->samples_per_channel;
     input.sample_rate = frame->sample_rate;
     input.channels = frame->channels;
     input.pts_us = frame->pts_us;
-    encode_ret = audio_encoder_manager_encode(ctx->audio.encoder_manager,
-                                              group_id,
-                                              &input,
-                                              &output);
-    encode_done_us = media_gateway_get_now_us();
-    encode_duration_us = encode_done_us >= encode_start_us
-                             ? encode_done_us - encode_start_us
-                             : 0;
     stats_index = (size_t)(group_id - 1);
     if (stats_index >= ctx->metrics.throughput.audio_group_count ||
         stats_index >= MEDIA_GATEWAY_MAX_AUDIO_ENCODER_GROUPS)
@@ -846,63 +838,67 @@ int media_gateway_process_audio_group(MediaGatewayCtx *ctx,
                   ctx->metrics.throughput.audio_group_count);
         return -1;
     }
-    lock_ret = pthread_mutex_lock(&ctx->metrics.lock);
-    if (lock_ret != 0)
-    {
-        LOG_ERROR("media_gateway_process_audio_group failed: pthread_mutex_lock ret=%d", lock_ret);
-        return -1;
-    }
     group_stats = &ctx->metrics.throughput.audio_groups[stats_index];
-    group_stats->input_frames++;
-    group_stats->encode_total_us += encode_duration_us;
-    if (encode_duration_us > group_stats->encode_max_us)
-        group_stats->encode_max_us = encode_duration_us;
-    if (encode_ret != 0)
-        group_stats->encode_failures++;
-    else if (output.size == 0)
-        group_stats->empty_outputs++;
-    else
-    {
-        group_stats->encoded_packets++;
-        group_stats->encoded_bytes += output.size;
-    }
-    lock_ret = pthread_mutex_unlock(&ctx->metrics.lock);
-    if (lock_ret != 0)
-    {
-        LOG_ERROR("media_gateway_process_audio_group failed: stats pthread_mutex_unlock ret=%d", lock_ret);
-        return -1;
-    }
-    if (encode_ret != 0)
-    {
-        LOG_ERROR("media_gateway_process_audio_group failed: encode group_id=%llu frame=%" PRIu64,
-                  (unsigned long long)group_id,
-                  frame->frame_id);
-        return -1;
-    }
-    /* AAC 可能先缓存 PCM，尚未形成访问单元时不投递空包。 */
-    if (output.size == 0)
-        return 0;
 
-    lock_ret = pthread_mutex_lock(&ctx->metrics.lock);
-    if (lock_ret != 0)
+    /*
+     * 首轮 encode() 追加本批 PCM，后续 drain() 只处理已缓存的样本。
+     * 当前主流每批输入 960 个单声道样本，AAC-LC 每帧需要 1024 个，正常每批
+     * 产出 0 或 1 帧。批次变大时，已缓存的样本和本批输入可能凑出多个完整帧，
+     * 所以只要还有 AAC 输出，就继续提取，直到 output.size 为 0。
+     */
+    while (1)
     {
-        LOG_ERROR("media_gateway_process_audio_group failed: enqueue pthread_mutex_lock ret=%d", lock_ret);
-        return -1;
-    }
-    ret = enqueue_audio_packet(ctx,
-                               group_id,
-                               frame,
-                               output.data,
-                               output.size,
-                               output.pts_us,
-                               output.codec,
-                               encode_start_us,
-                               encode_done_us);
-    lock_ret = pthread_mutex_unlock(&ctx->metrics.lock);
-    if (lock_ret != 0)
-    {
-        LOG_ERROR("media_gateway_process_audio_group failed: enqueue pthread_mutex_unlock ret=%d", lock_ret);
-        return -1;
+        encode_start_us = media_gateway_get_now_us();
+        if (new_input)
+            encode_ret = audio_encoder_manager_encode(ctx->audio.encoder_manager, group_id, &input, &output);
+        else
+            encode_ret = audio_encoder_manager_drain(ctx->audio.encoder_manager, group_id, &output);
+        encode_done_us = media_gateway_get_now_us();
+        encode_duration_us = encode_done_us >= encode_start_us ? encode_done_us - encode_start_us : 0;
+
+        lock_ret = pthread_mutex_lock(&ctx->metrics.lock);
+        if (lock_ret != 0)
+        {
+            LOG_ERROR("media_gateway_process_audio_group failed: pthread_mutex_lock ret=%d", lock_ret);
+            return -1;
+        }
+        if (new_input)
+            group_stats->input_frames++;
+        group_stats->encode_total_us += encode_duration_us;
+        if (encode_duration_us > group_stats->encode_max_us)
+            group_stats->encode_max_us = encode_duration_us;
+        if (encode_ret != 0)
+            group_stats->encode_failures++;
+        else if (output.size != 0)
+        {
+            group_stats->encoded_packets++;
+            group_stats->encoded_bytes += output.size;
+            /*
+             * output.data 借用编码器的输出缓冲区。投递函数先将本帧复制到
+             * 独立的 MediaBuffer 再入队，之后 drain() 可以安全复用原缓冲区。
+             */
+            if (enqueue_audio_packet(ctx, group_id, frame, output.data, output.size, output.pts_us,
+                                     output.codec, encode_start_us, encode_done_us) != 0)
+                ret = -1;
+        }
+        else if (new_input)
+            group_stats->empty_outputs++;
+
+        lock_ret = pthread_mutex_unlock(&ctx->metrics.lock);
+        if (lock_ret != 0)
+        {
+            LOG_ERROR("media_gateway_process_audio_group failed: pthread_mutex_unlock ret=%d", lock_ret);
+            return -1;
+        }
+        if (encode_ret != 0)
+        {
+            LOG_ERROR("media_gateway_process_audio_group failed: encode group_id=%llu frame=%" PRIu64,
+                      (unsigned long long)group_id, frame->frame_id);
+            return -1;
+        }
+        if (output.size == 0 || output.codec != MEDIA_CODEC_AAC)
+            break;
+        new_input = 0;
     }
     return ret;
 }

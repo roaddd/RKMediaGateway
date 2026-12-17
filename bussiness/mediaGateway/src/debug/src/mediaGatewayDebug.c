@@ -439,19 +439,29 @@ static int gateway_shell_get_status(void *user_data, const char *input, char *ou
     gateway_debug_append_section(reply, &offset, GATEWAY_DEBUG_COLOR_YELLOW, "AUDIO_ENCODERS");
     debug_command_reply_append(reply,
                                &offset,
-                               "  id  name                 codec   rate   ch  input     packets   empty  failures      bytes  avg_us  max_us\n");
+                               "  id  name                 codec   rate   ch  "
+                               "pcm_batches  encoded_packets  batches_no_output  encode_failures  "
+                               "encoded_bytes  avg_us_per_batch  max_us_per_call\n");
     debug_command_reply_append(reply,
                                &offset,
-                               "  --  -------------------  ------  -----  --  --------  --------  ------  --------  ---------  ------  ------\n");
+                               "  --  -------------------  ------  -----  --  "
+                               "-----------  ---------------  -----------------  ---------------  "
+                               "-------------  ----------------  ---------------\n");
     for (i = 0; i < (int)audio_group_count; ++i)
     {
+        /*
+         * avg_us_per_batch 将 encode 和 drain 的累计耗时按 PCM 输入批次平摊。
+         * max_us_per_call 统计其中一次调用的最大耗时。
+         */
         average_encode_us = audio_group_stats[i].input_frames > 0
                                 ? (double)audio_group_stats[i].encode_total_us /
                                       (double)audio_group_stats[i].input_frames
                                 : 0.0;
         debug_command_reply_append(reply,
                                    &offset,
-                                   "  %-2llu  %-19s  %-6s  %-5d  %-2d  %8" PRIu64 "  %8" PRIu64 "  %6" PRIu64 "  %8" PRIu64 "  %9" PRIu64 "  %6.1f  %6" PRIu64 "\n",
+                                   "  %-2llu  %-19s  %-6s  %-5d  %-2d  "
+                                   "%11" PRIu64 "  %15" PRIu64 "  %17" PRIu64 "  %15" PRIu64 "  "
+                                   "%13" PRIu64 "  %16.1f  %15" PRIu64 "\n",
                                    (unsigned long long)audio_group_stats[i].group_id,
                                    audio_group_stats[i].name,
                                    gateway_debug_audio_codec_name(audio_group_stats[i].codec),

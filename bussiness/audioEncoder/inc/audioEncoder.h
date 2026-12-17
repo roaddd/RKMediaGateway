@@ -118,11 +118,16 @@ int audio_encoder_manager_group_at(const AudioEncoderManagerHandle *handle,
                                    AudioEncoderRuntimeGroupId *group_id,
                                    AudioEncoderParams *params);
 
-/** @description: 将一帧原始 PCM 适配并送入指定运行时编码组。 */
+/** @description: 将一批原始 PCM 送入编码组并尝试取得一个编码包。 */
 int audio_encoder_manager_encode(AudioEncoderManagerHandle *handle,
                                  AudioEncoderRuntimeGroupId group_id,
                                  const AudioEncoderPcmInput *input,
                                  AudioEncoderOutput *output);
+
+/** @description: 提取剩余的完整编码包。成功且 output->size 为 0 表示无需继续提取。 */
+int audio_encoder_manager_drain(AudioEncoderManagerHandle *handle,
+                                AudioEncoderRuntimeGroupId group_id,
+                                AudioEncoderOutput *output);
 
 #ifdef __cplusplus
 }

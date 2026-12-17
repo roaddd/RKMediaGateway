@@ -172,7 +172,7 @@ static void rtsp_output_handle_rtcp_report(const RtspRtcpReceiverReport *report,
         if (!impl || !impl->config.feedback_holder || !impl->config.feedback_holder->callback) {
             continue;
         }
-        if (!rtsp_stream_path_matches(report->session_name, impl->config.session_name)) {
+        if (!rtsp_stream_path_matches(report->stream_path, impl->config.session_name)) {
             continue;
         }
         memset(&feedback, 0, sizeof(feedback));
@@ -215,48 +215,32 @@ static int rtsp_output_send_audio_packet(RtspOutputImpl *impl, const MediaPacket
     return MEDIA_OK;
 }
 
-/* 根据 RTSP output 配置添加音频 track；返回 MEDIA_OK 或统一错误码。 */
-static int rtsp_output_add_audio_track(RtspOutputImpl *impl) {
-    MediaCodecType codec;
-    int sample_rate;
-    int channels;
-    int aac_object_type;
-    enum AUDIO_e rtsp_audio_type;
-
-    codec = impl->config.audio_codec;
+/**
+ * @brief 将 Gateway 的音频编码配置转换为 RTSP 流的轨道参数。
+ * @param config Gateway 的 RTSP 输出配置。
+ * @param audio 待注册的音频轨道，调用前由 RTSP_STREAM_CONFIG_INIT 初始化。
+ */
+static void rtsp_output_configure_audio(const MediaOutputRtspConfig *config, RtspAudioTrackConfig *audio) {
+    MediaCodecType codec = config->audio_codec;
     if (codec == MEDIA_CODEC_NONE) {
-        return MEDIA_OK;
+        return;
     }
 
-    sample_rate = (impl->config.audio_sample_rate > 0) ? impl->config.audio_sample_rate : 8000;
-    channels = (impl->config.audio_channels > 0) ? impl->config.audio_channels : 1;
-    aac_object_type = (impl->config.aac_object_type > 0) ? impl->config.aac_object_type : 2;
-
     if (codec == MEDIA_CODEC_AAC) {
-        rtsp_audio_type = AUDIO_AAC;
+        audio->codec = AUDIO_AAC;
+        /* Gateway 保存 MPEG-4 Audio Object Type，RTSP 库接收从零编号的 AAC profile。 */
+        audio->profile = config->aac_object_type > 0 ? config->aac_object_type - 1 : 1;
     } else if (codec == MEDIA_CODEC_G711A) {
-        rtsp_audio_type = AUDIO_PCMA;
-        aac_object_type = 0;
+        audio->codec = AUDIO_PCMA;
     } else {
         LOG_WARN("rtsp_output_start skip unsupported declared audio codec=%d session=%s",
                  codec,
-                 impl->config.session_name ? impl->config.session_name : "unknown");
-        return MEDIA_OK;
+                 config->session_name ? config->session_name : "unknown");
+        return;
     }
 
-    if (rtspStreamAddAudio(impl->stream,
-                        rtsp_audio_type,
-                        aac_object_type,
-                        sample_rate,
-                        channels) < 0) {
-        LOG_ERROR("rtsp_output_start failed: rtspStreamAddAudio session=%s codec=%d sample_rate=%d channels=%d",
-                  impl->config.session_name ? impl->config.session_name : "unknown",
-                  codec,
-                  sample_rate,
-                  channels);
-        return MEDIA_ERR;
-    }
-    return MEDIA_OK;
+    audio->sample_rate = config->audio_sample_rate > 0 ? config->audio_sample_rate : 8000;
+    audio->channels = config->audio_channels > 0 ? config->audio_channels : 1;
 }
 
 static void rtsp_output_report_first_keyframe_after_idr(RtspOutputImpl *impl, const MediaPacket *packet) {
@@ -421,7 +405,11 @@ static void shared_rtsp_server_release(void) {
     pthread_mutex_unlock(&g_rtsp_shared_lock);
 }
 
-/** @brief 启用共享 RTSP 服务并注册当前输出的媒体流。 */
+/**
+ * @brief 启用共享 RTSP 服务并注册当前输出的媒体流。
+ * @param output 待启动的 RTSP 输出对象。
+ * @return 成功返回 MEDIA_OK，参数无效或启动、注册失败时返回对应错误码。
+ */
 static int rtsp_output_start(MediaOutput *output) {
     RtspOutputImpl *impl = (RtspOutputImpl *)output->impl;
     if (!impl) {
@@ -438,32 +426,22 @@ static int rtsp_output_start(MediaOutput *output) {
     }
     impl->shared_server_acquired = 1;
 
-    /* 先重置状态，再将流和回调一起发布，避免清除刚送到的播放通知。 */
+    RtspStreamConfig stream_config = RTSP_STREAM_CONFIG_INIT;
+    stream_config.stream_path = impl->config.session_name;
+    stream_config.video_codec = VIDEO_H264;
+    stream_config.on_play = rtsp_output_on_play;
+    stream_config.userdata = impl;
+    rtsp_output_configure_audio(&impl->config, &stream_config.audio);
+
+    /* 注册成功后客户端即可开始播放，先初始化回调使用的 IDR 请求状态。 */
     atomic_store(&impl->pending_play_ts_plus_one, 0);
     atomic_store(&impl->awaiting_first_keyframe_after_external_idr, 0);
     atomic_store(&impl->idr_play_ts_us, 0);
     atomic_store(&impl->external_idr_request_ts_us, 0);
-    impl->stream = rtspAddStreamWithPlayCallback(impl->config.session_name, rtsp_output_on_play, impl);
+    impl->stream = rtspRegisterStream(&stream_config);
     if (!impl->stream) {
         LOG_ERROR("rtsp_output_start failed: register RTSP stream session=%s",
                   impl->config.session_name ? impl->config.session_name : "unknown");
-        shared_rtsp_server_release();
-        impl->shared_server_acquired = 0;
-        return MEDIA_ERR;
-    }
-    if (rtsp_output_add_audio_track(impl) != MEDIA_OK) {
-        rtspDelStream(impl->stream);
-        impl->stream = NULL;
-        shared_rtsp_server_release();
-        impl->shared_server_acquired = 0;
-        return MEDIA_ERR;
-    }
-    /* 为当前媒体流添加视频轨道。 */
-    if (rtspStreamAddVideo(impl->stream, VIDEO_H264) < 0) {
-        LOG_ERROR("rtsp_output_start failed: rtspStreamAddVideo session=%s codec=H264",
-                  impl->config.session_name ? impl->config.session_name : "unknown");
-        rtspDelStream(impl->stream);
-        impl->stream = NULL;
         shared_rtsp_server_release();
         impl->shared_server_acquired = 0;
         return MEDIA_ERR;
@@ -650,7 +628,7 @@ static void rtsp_output_stop(MediaOutput *output) {
     }
     if (impl->stream) {
         rtsp_output_unregister_feedback_target(impl);
-        rtspDelStream(impl->stream);
+        rtspUnregisterStream(impl->stream);
         impl->stream = NULL;
     }
     if (impl->shared_server_acquired) {

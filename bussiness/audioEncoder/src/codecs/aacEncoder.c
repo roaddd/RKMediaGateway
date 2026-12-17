@@ -1,3 +1,9 @@
+/**
+ * @file aacEncoder.c
+ * @brief 将任意批次的 S16LE PCM 按 FDK-AAC 的帧长编码为原始 AAC 访问单元。
+ * @details 本模块保留未交给 FDK 的 PCM，并按输出帧覆盖的采样数生成时间戳。
+ *          输入批次大小由采集链路决定，AAC 帧长由 FDK 的编码配置决定。
+ */
 #include "aacEncoder.h"
 
 #include "logger.h"
@@ -85,6 +91,7 @@ int aac_encoder_init(AacEncoderCtx *ctx, const AacEncoderConfig *config)
     AacEncoderConfig normalized = {0};
     HANDLE_AACENCODER handle = NULL;
     AACENC_InfoStruct info = {0};
+    size_t max_pcm_frames = 0;
 
     /* 1. 校验上下文并归一化调用方配置。 */
     if (!ctx)
@@ -129,7 +136,10 @@ int aac_encoder_init(AacEncoderCtx *ctx, const AacEncoderConfig *config)
         return -1;
     }
 
-    /* 4. 查询真实帧长和最大输出包大小，避免使用固定缓冲区猜测编码结果上限。 */
+    /*
+     * 4. 查询 FDK 初始化后的帧长和码流容量。frameLength 的单位是每声道样本数，
+     *    AAC-LC 默认是 1024。maxOutBufBytes 的单位是字节，用于分配压缩码流缓冲区。
+     */
     if (aac_check_fdk("aacEncInfo", aacEncInfo(handle, &info)) != 0)
     {
         aac_encoder_deinit(ctx);
@@ -146,9 +156,29 @@ int aac_encoder_init(AacEncoderCtx *ctx, const AacEncoderConfig *config)
         return -1;
     }
 
-    /* 6. 所有资源准备完成后再置 initialized，避免半初始化上下文被误用。 */
-    ctx->config = normalized;
+    /* PCM 缓冲区同时预留一个 AAC 帧和一批最大输入，容量统一按所有声道的样本总数计算。 */
     ctx->encoder_frame_samples = (info.frameLength > 0) ? (int)info.frameLength : 1024;
+    max_pcm_frames = SIZE_MAX / sizeof(*ctx->pcm_buffer) / (size_t)normalized.channels;
+    if ((size_t)ctx->encoder_frame_samples > max_pcm_frames ||
+        (size_t)normalized.max_samples_per_frame > max_pcm_frames - (size_t)ctx->encoder_frame_samples)
+    {
+        LOG_ERROR("aac_encoder_init failed: invalid PCM capacity max_input=%d frame_samples=%d",
+                  normalized.max_samples_per_frame, ctx->encoder_frame_samples);
+        aac_encoder_deinit(ctx);
+        return -1;
+    }
+    ctx->pcm_capacity = ((size_t)normalized.max_samples_per_frame + (size_t)ctx->encoder_frame_samples) *
+                        (size_t)normalized.channels;
+    ctx->pcm_buffer = malloc(ctx->pcm_capacity * sizeof(*ctx->pcm_buffer));
+    if (!ctx->pcm_buffer)
+    {
+        LOG_ERROR("aac_encoder_init failed: PCM buffer alloc samples=%zu", ctx->pcm_capacity);
+        aac_encoder_deinit(ctx);
+        return -1;
+    }
+
+    /* 所有资源准备完成后再置 initialized，避免半初始化上下文被误用。 */
+    ctx->config = normalized;
     ctx->initialized = 1;
     LOG_INFO("aac encoder init success: rate=%d channels=%d bitrate=%d object_type=%d frame_samples=%d",
              ctx->config.sample_rate,
@@ -160,7 +190,16 @@ int aac_encoder_init(AacEncoderCtx *ctx, const AacEncoderConfig *config)
 }
 
 /**
- * @description: 将一批交错排列的 S16LE PCM 送入 FDK-AAC，并返回一个 raw AAC access unit。
+ * @brief 将一批 PCM 追加到待编码缓冲区，再尝试输出一个 AAC 访问单元。
+ * @param ctx 已初始化的 AAC 编码上下文。
+ * @param pcm 按上下文声道数交错排列的 S16LE PCM。
+ * @param samples_per_channel 本批输入的每声道样本数。
+ * @param pts_us 本批 PCM 起始 PTS，单位为微秒。第一批的 PTS 用作输出基准。
+ * @param out_data 输出数据指针，指向编码器复用的码流缓冲区。
+ * @param out_size 输出码流字节数，0 表示本次尚无完整的 AAC 访问单元。
+ * @param out_pts_us 输出 AAC 访问单元的 PTS，单位为微秒，有输出时有效。
+ * @param out_codec 输出编解码类型。
+ * @return 成功返回 0，参数无效、缓存空间不足或编码失败时返回 -1。
  */
 int aac_encoder_encode_s16le(AacEncoderCtx *ctx,
                              const int16_t *pcm,
@@ -171,19 +210,7 @@ int aac_encoder_encode_s16le(AacEncoderCtx *ctx,
                              uint64_t *out_pts_us,
                              MediaCodecType *out_codec)
 {
-    AACENC_BufDesc in_desc = {0};
-    AACENC_BufDesc out_desc = {0};
-    AACENC_InArgs in_args = {0};
-    AACENC_OutArgs out_args = {0};
-    AACENC_ERROR err = AACENC_OK;
-    void *in_ptr = NULL;
-    void *out_ptr = NULL;
-    INT in_id = IN_AUDIO_DATA;
-    INT out_id = OUT_BITSTREAM_DATA;
-    INT in_size = 0;
-    INT in_elem_size = (INT)sizeof(int16_t);
-    INT out_size_int = 0;
-    INT out_elem_size = 1;
+    size_t samples = 0;
 
     /* 1. 校验上下文状态、PCM 输入以及所有输出参数。 */
     if (!ctx || !ctx->initialized || !pcm || samples_per_channel <= 0 ||
@@ -204,34 +231,82 @@ int aac_encoder_encode_s16le(AacEncoderCtx *ctx,
         return -1;
     }
 
+    /* 输入参数按每声道计数，交错 PCM 缓冲区按所有声道的样本总数计数。 */
+    samples = (size_t)samples_per_channel * (size_t)ctx->config.channels;
+    if (samples > ctx->pcm_capacity - ctx->pcm_count)
+    {
+        LOG_ERROR("aac_encoder_encode_s16le failed: PCM buffer full queued=%zu input=%zu", ctx->pcm_count, samples);
+        return -1;
+    }
+    if (!ctx->has_first_pts)
+    {
+        ctx->first_pts_us = pts_us;
+        ctx->has_first_pts = 1;
+    }
     /*
-     * 2. 先把输出设置成“本次尚未产生编码包”。FDK 内部累计样本不足一帧时，
-     * 函数会成功返回，但 out_size 保持为 0，调用方不应把它当作编码失败。
+     * 新输入接在未消费的 PCM 后面。以主流 AAC 为例，连续两批各送入 960 个单声道样本。
+     * 第一批先保留，第二批追加后共 1920 个样本，够送一帧 1024 个样本给 FDK。
      */
+    memcpy(ctx->pcm_buffer + ctx->pcm_count, pcm, samples * sizeof(*pcm));
+    ctx->pcm_count += samples;
+    return aac_encoder_drain(ctx, out_data, out_size, out_pts_us, out_codec);
+}
+
+/**
+ * @brief 从已缓存的 PCM 中提取下一个原始 AAC 访问单元。
+ * @details 每次调用 FDK 时最多提交一帧 PCM，按 FDK 报告的实际消费量推进缓存。
+ *          一次函数调用最多返回一个访问单元，输出后可再次调用以继续提取。
+ * @param ctx 已初始化的 AAC 编码上下文。
+ * @param out_data 输出码流的借用指针，下次编码或提取可能覆盖其内容。
+ * @param out_size 输出码流字节数，0 表示当前没有可返回的访问单元。
+ * @param out_pts_us 输出 AAC 访问单元的起始 PTS，单位为微秒，有输出时有效。
+ * @param out_codec 输出编解码类型。
+ * @return 成功返回 0，参数或 FDK 编码结果无效时返回 -1。
+ */
+int aac_encoder_drain(AacEncoderCtx *ctx,
+                      const uint8_t **out_data,
+                      size_t *out_size,
+                      uint64_t *out_pts_us,
+                      MediaCodecType *out_codec)
+{
+    AACENC_BufDesc in_desc = {0};
+    AACENC_BufDesc out_desc = {0};
+    AACENC_InArgs in_args = {0};
+    AACENC_OutArgs out_args = {0};
+    void *in_ptr = NULL;
+    void *out_ptr = NULL;
+    INT in_id = IN_AUDIO_DATA;
+    INT out_id = OUT_BITSTREAM_DATA;
+    INT in_size = 0;
+    INT in_elem_size = (INT)sizeof(int16_t);
+    INT out_size_int = 0;
+    INT out_elem_size = 1;
+
+    if (!ctx || !ctx->initialized || !out_data || !out_size || !out_pts_us || !out_codec)
+    {
+        LOG_ERROR("aac_encoder_drain failed: invalid args");
+        return -1;
+    }
     *out_data = NULL;
     *out_size = 0;
-    *out_pts_us = pts_us;
+    *out_pts_us = ctx->first_pts_us;
     *out_codec = MEDIA_CODEC_AAC;
-    if (!ctx->has_pending_pts)
-    {
-        ctx->pending_pts_us = pts_us;
-        ctx->has_pending_pts = 1;
-    }
 
     /*
-     * 3. 描述输入 PCM。numInSamples 是所有声道的样本总数；双声道场景下，
-     * 一帧左右声道样本在内存中按 L、R、L、R 顺序交错排列。
+     * in_ptr 指向 PCM 缓存头部，提交范围由 numInSamples 和 bufSizes 共同描述。
+     * numInSamples 是一帧所需的全部声道样本数，bufSizes 是这段 PCM 的字节数。
+     * 例如单声道 AAC-LC 一帧提交 1024 个 S16LE 样本，对应 2048 字节。
+     * 缓存里即使还有后续 PCM，这次也只提交开头一个帧长的数据。
      */
-    in_size = samples_per_channel * ctx->config.channels * (int)sizeof(int16_t);
-    in_ptr = (void *)pcm;
+    in_args.numInSamples = ctx->encoder_frame_samples * ctx->config.channels;
+    in_size = in_args.numInSamples * in_elem_size;
+    in_ptr = ctx->pcm_buffer;
     in_desc.numBufs = 1;
     in_desc.bufs = &in_ptr;
     in_desc.bufferIdentifiers = &in_id;
     in_desc.bufSizes = &in_size;
     in_desc.bufElSizes = &in_elem_size;
-    in_args.numInSamples = samples_per_channel * ctx->config.channels;
-
-    /* 4. 描述可复用的输出缓冲区，FDK 通过 out_args 返回实际编码字节数。 */
+    /* 输出描述符给出复用缓冲区的容量，实际压缩码流大小由 numOutBytes 返回。 */
     out_size_int = (INT)ctx->out_capacity;
     out_ptr = ctx->out_buffer;
     out_desc.numBufs = 1;
@@ -241,29 +316,47 @@ int aac_encoder_encode_s16le(AacEncoderCtx *ctx,
     out_desc.bufElSizes = &out_elem_size;
 
     /*
-     * 5. 执行一次编码。out_args.numInSamples 表示 FDK 本次真正消费的样本数，
-     * 它可能小于 in_args.numInSamples。当前接口尚未保存并重送未消费的 PCM，
-     * 这是后续修复 AAC 输入连续性时必须处理的关键字段。
+     * 缓存至少凑齐一个 AAC 帧所需的 PCM 才调用 FDK。FDK 可以先接收样本，
+     * 后续调用再产出码流。只要还有一帧可提交，就能继续尝试提取输出。
      */
-    err = aacEncEncode((HANDLE_AACENCODER)ctx->handle, &in_desc, &out_desc, &in_args, &out_args);
-    if (err != AACENC_OK)
+    while (ctx->pcm_count >= (size_t)in_args.numInSamples)
     {
-        LOG_ERROR("aac_encoder_encode_s16le failed: aacEncEncode err=0x%x", (unsigned)err);
-        return -1;
+        AACENC_ERROR err = aacEncEncode((HANDLE_AACENCODER)ctx->handle, &in_desc, &out_desc, &in_args, &out_args);
+        if (err != AACENC_OK || out_args.numInSamples < 0 || out_args.numInSamples > in_args.numInSamples ||
+            out_args.numOutBytes < 0 || (size_t)out_args.numOutBytes > ctx->out_capacity ||
+            (out_args.numInSamples == 0 && out_args.numOutBytes == 0))
+        {
+            LOG_ERROR("aac_encoder_drain failed: err=0x%x consumed=%d produced=%d",
+                      (unsigned)err, out_args.numInSamples, out_args.numOutBytes);
+            return -1;
+        }
+
+        /*
+         * out_args.numInSamples 是 FDK 实际消费的样本总数，out_args.numOutBytes 是
+         * 本轮产出的压缩字节数。用前者移除缓存头部的样本，并将其余样本移回头部。
+         * 例如缓存 1920 个单声道样本，FDK 消费 1024 个后，剩下 896 个继续保留。
+         */
+        ctx->pcm_count -= (size_t)out_args.numInSamples;
+        if (out_args.numInSamples != 0 && ctx->pcm_count != 0)
+        {
+            memmove(ctx->pcm_buffer, ctx->pcm_buffer + out_args.numInSamples,
+                    ctx->pcm_count * sizeof(*ctx->pcm_buffer));
+        }
+        if (out_args.numOutBytes > 0)
+        {
+            *out_data = ctx->out_buffer;
+            *out_size = (size_t)out_args.numOutBytes;
+            /*
+             * AAC 帧长决定输出的播放时长。48 kHz AAC-LC 下，一帧覆盖
+             * 1024 / 48000 秒，约 21.333 ms，压缩后的字节数随编码结果变化。
+             * 每次按累计输出的每声道样本数换算 PTS，避免逐帧取整累积误差。
+             */
+            *out_pts_us = ctx->first_pts_us + ctx->output_samples * 1000000ULL / (uint64_t)ctx->config.sample_rate;
+            ctx->output_samples += (uint64_t)ctx->encoder_frame_samples;
+            break;
+        }
     }
 
-    /* 6. 编码器尚未凑齐一个 AAC access unit 时，返回成功但不产生输出。 */
-    if (out_args.numOutBytes <= 0)
-        return 0;
-
-    /*
-     * 7. 输出缓冲区由 ctx 持有，数据在下一次编码前有效。AAC PTS 每产生一个包，
-     * 按编码器真实帧长递增，而不是按 ALSA period 大小递增。
-     */
-    *out_data = ctx->out_buffer;
-    *out_size = (size_t)out_args.numOutBytes;
-    *out_pts_us = ctx->pending_pts_us;
-    ctx->pending_pts_us += (uint64_t)ctx->encoder_frame_samples * 1000000ULL / (uint64_t)ctx->config.sample_rate;
     return 0;
 }
 
@@ -286,5 +379,6 @@ void aac_encoder_deinit(AacEncoderCtx *ctx)
 
     /* free(NULL) 安全；最后清零可避免释放后的句柄和 initialized 状态被继续使用。 */
     free(ctx->out_buffer);
+    free(ctx->pcm_buffer);
     memset(ctx, 0, sizeof(*ctx));
 }

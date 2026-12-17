@@ -129,6 +129,9 @@ public:
                        uint64_t pts_us,
                        AudioEncoderOutput *output) = 0;
 
+    /** @description: 提取缓冲中的完整编码包，调用方先将输出清零。 */
+    virtual int drain(AudioEncoderOutput *) { return 0; }
+
 protected:
     AudioEncoder() {}
 
