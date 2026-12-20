@@ -83,7 +83,7 @@ struct WebRtcKeyframeCounters {
 
 /*
  * WebRtcStreamEndpoint 的 IDR 请求合并和 PLI 限频状态。
- * 该结构不直接调用编码器，只保存等待 mediaGateway 消费的请求标记与统计。
+ * 该结构不直接调用编码器，只保存等待 ipcam 消费的请求标记与统计。
  */
 struct WebRtcKeyframeRequestState {
     WebRtcKeyframePendingState pending; /* 当前待处理与等待完成的请求。 */

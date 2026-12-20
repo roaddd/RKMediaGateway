@@ -12,7 +12,7 @@
 /*
  * 音频生产管线测试：
  * ALSA capture -> audioFrameSource ring -> G711 encoder -> 本地文件。
- * 这个测试比 main_audio_capture_test 更接近 gateway 运行时路径。
+ * 这个测试比 main_audio_capture_test 更接近 ipcam 运行时路径。
  */
 int main(int argc, char **argv) {
     AudioCaptureCtx capture;
@@ -89,7 +89,7 @@ int main(int argc, char **argv) {
     target_frames = seconds * capture.config.sample_rate / capture.config.period_frames;
     /*
      * 从 audioFrameSource 按顺序取帧并编码。
-     * acquire/release 模型和 gateway 主循环一致，便于暴露积压和丢帧问题。
+     * acquire/release 模型和 ipcam 主循环一致，便于暴露积压和丢帧问题。
      */
     for (i = 0; i < target_frames; ++i) {
         ret = audio_frame_source_acquire(&source, &frame, &slot_index, 1000);

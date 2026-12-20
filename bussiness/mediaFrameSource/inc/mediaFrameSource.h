@@ -86,7 +86,7 @@ typedef struct {
 
 typedef struct {
     ThreadMessageQueue command_queue; /* 仅由当前采集线程消费的控制命令队列。 */
-    ThreadMessageQueue *result_queue; /* 工作结果统一回传到 gateway 主循环。 */
+    ThreadMessageQueue *result_queue; /* 工作结果统一回传到 ipcam 主循环。 */
 } MediaFrameSourceMessaging;
 
 typedef struct {

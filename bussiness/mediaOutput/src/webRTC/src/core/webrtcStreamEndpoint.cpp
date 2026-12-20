@@ -289,8 +289,8 @@ bool WebRtcStreamEndpoint::setSessionPliTestVideoSuppression(
 }
 
 /*
- * 记录一次外部 IDR 请求已被 mediaGateway 消费。
- * 调用方已持有 mutex_；mediaGateway 随后会在同一帧处理周期内调用 mpp_encoder_request_idr。
+ * 记录一次外部 IDR 请求已被 ipcam 消费。
+ * 调用方已持有 mutex_；ipcam 随后会在同一帧处理周期内调用 mpp_encoder_request_idr。
  */
 void WebRtcStreamEndpoint::recordVideoIdrRequestConsumed(const std::chrono::steady_clock::time_point &now)
 {

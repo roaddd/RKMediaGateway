@@ -691,7 +691,7 @@ static void webrtc_output_disconnect(MediaOutput *output)
 
 /*
  * 将 WebRtcStreamEndpoint 合并后的 IDR 请求暴露给通用 mediaOutput 层。
- * 真正调用 MPP 编码器由 mediaGateway 统一完成，WebRTC 模块不直接依赖编码器实现。
+ * 真正调用 MPP 编码器由 ipcam 统一完成，WebRTC 模块不直接依赖编码器实现。
  */
 int media_output_webrtc_consume_external_idr_request(MediaOutput *output)
 {

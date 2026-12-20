@@ -153,7 +153,7 @@ static void rtsp_output_unregister_feedback_target(RtspOutputImpl *impl) {
 /*
  * RTSP 库级 RTCP RR 回调入口。
  * 本函数不做自适应决策，只把 RTCP 指标转换为 MediaOutputNetFeedbackInfo，
- * 再通过 output 创建时注入的回调交给 MediaGateway 统一控制器。
+ * 再通过 output 创建时注入的回调交给 IpCam 统一控制器。
  */
 static void rtsp_output_handle_rtcp_report(const RtspRtcpReceiverReport *report, void *userdata) {
     int i = 0;
@@ -216,8 +216,8 @@ static int rtsp_output_send_audio_packet(RtspOutputImpl *impl, const MediaPacket
 }
 
 /**
- * @brief 将 Gateway 的音频编码配置转换为 RTSP 流的轨道参数。
- * @param config Gateway 的 RTSP 输出配置。
+ * @brief 将 IpCam 的音频编码配置转换为 RTSP 流的轨道参数。
+ * @param config IpCam 的 RTSP 输出配置。
  * @param audio 待注册的音频轨道，调用前由 RTSP_STREAM_CONFIG_INIT 初始化。
  */
 static void rtsp_output_configure_audio(const MediaOutputRtspConfig *config, RtspAudioTrackConfig *audio) {
@@ -228,7 +228,7 @@ static void rtsp_output_configure_audio(const MediaOutputRtspConfig *config, Rts
 
     if (codec == MEDIA_CODEC_AAC) {
         audio->codec = AUDIO_AAC;
-        /* Gateway 保存 MPEG-4 Audio Object Type，RTSP 库接收从零编号的 AAC profile。 */
+        /* IpCam 保存 MPEG-4 Audio Object Type，RTSP 库接收从零编号的 AAC profile。 */
         audio->profile = config->aac_object_type > 0 ? config->aac_object_type - 1 : 1;
     } else if (codec == MEDIA_CODEC_G711A) {
         audio->codec = AUDIO_PCMA;
@@ -526,7 +526,7 @@ static int rtsp_output_set_video_pacer(MediaOutput *output, MediaOutputPacerMode
     if (!impl || !impl->stream) {
         /*
          * 媒体流未注册时不能缓存为已应用；返回失败让通用层保留旧值，
-         * 后续 output start 后 gateway 主循环会继续下发当前 pacing 目标。
+         * 后续 output start 后 ipcam 主循环会继续下发当前 pacing 目标。
          */
         LOG_ERROR("stream is NULL");
         return MEDIA_ERR_NOT_READY;

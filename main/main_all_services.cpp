@@ -11,7 +11,7 @@
 
 extern "C"
 {
-#include "mediaGateway.h"
+#include "ipcam.h"
 #include "debugCommandServer.h"
 #include "systemDebug.h"
 }
@@ -21,34 +21,34 @@ extern "C"
  * @note SIGINT/SIGTERM 由主线程预先屏蔽并交给专用线程同步等待，避免在异步信号
  *       处理函数中执行日志、加锁或网关停止操作。
  */
-struct GatewaySignalContext
+struct IpCamSignalContext
 {
-    MediaGatewayCtx *gateway;             /* 收到退出信号后需要停止的网关实例。 */
+    IpCamCtx *ipcam;             /* 收到退出信号后需要停止的网关实例。 */
     std::atomic<bool> shutdown_requested; /* 主流程是否已自行结束，要求信号线程退出。 */
 
-    GatewaySignalContext()
-        : gateway(NULL), shutdown_requested(false)
+    IpCamSignalContext()
+        : ipcam(NULL), shutdown_requested(false)
     {
     }
 };
 
 /**
  * @brief 同步等待进程退出信号并请求网关优雅停止。
- * @param[in] arg 指向 GatewaySignalContext 的线程参数。
+ * @param[in] arg 指向 IpCamSignalContext 的线程参数。
  * @return 始终返回 NULL。
  * @note 本线程运行在普通线程上下文，收到信号后可以安全记录日志并调用
- *       media_gateway_stop()；具体资源仍由网关主流程按依赖顺序释放。
+ *       ipcam_stop()；具体资源仍由网关主流程按依赖顺序释放。
  */
-static void *gateway_signal_thread_main(void *arg)
+static void *ipcam_signal_thread_main(void *arg)
 {
-    GatewaySignalContext *context = static_cast<GatewaySignalContext *>(arg);
+    IpCamSignalContext *context = static_cast<IpCamSignalContext *>(arg);
     sigset_t wait_set;
     struct timespec wait_timeout = {0, 200000000};
     int signal_number = 0;
 
-    if (!context || !context->gateway)
+    if (!context || !context->ipcam)
     {
-        LOG_ERROR("gateway signal thread failed: invalid context");
+        LOG_ERROR("ipcam signal thread failed: invalid context");
         return NULL;
     }
 
@@ -65,8 +65,8 @@ static void *gateway_signal_thread_main(void *arg)
         signal_number = sigtimedwait(&wait_set, NULL, &wait_timeout);
         if (signal_number == SIGINT || signal_number == SIGTERM)
         {
-            LOG_INFO("gateway received signal=%d, requesting graceful shutdown", signal_number);
-            media_gateway_stop(context->gateway);
+            LOG_INFO("ipcam received signal=%d, requesting graceful shutdown", signal_number);
+            ipcam_stop(context->ipcam);
             break;
         }
         if (signal_number < 0 && (errno == EAGAIN || errno == EINTR))
@@ -75,7 +75,7 @@ static void *gateway_signal_thread_main(void *arg)
         }
         if (signal_number < 0)
         {
-            LOG_ERROR("gateway signal wait failed: errno=%d", errno);
+            LOG_ERROR("ipcam signal wait failed: errno=%d", errno);
             break;
         }
     }
@@ -83,10 +83,10 @@ static void *gateway_signal_thread_main(void *arg)
 }
 
 /* 打印配置快照 */
-static void log_main_config_snapshot(const MediaGatewayConfig *config)
+static void log_main_config_snapshot(const IpCamConfig *config)
 {
-    const MediaGatewayAudioEncoderGroupConfig *audio_group = NULL;
-    const MediaGatewayStreamConfig *s = NULL;
+    const IpCamAudioEncoderGroupConfig *audio_group = NULL;
+    const IpCamStreamConfig *s = NULL;
     const char *selected_webrtc_stream_name = NULL;
     int webrtc_selected = 0;
     int i = 0;
@@ -111,7 +111,7 @@ static void log_main_config_snapshot(const MediaGatewayConfig *config)
              config->output.webrtc_video.smooth.stream_name ? config->output.webrtc_video.smooth.stream_name : "unknown",
              config->output.webrtc_video.hd.stream_name ? config->output.webrtc_video.hd.stream_name : "unknown");
     selected_webrtc_stream_name =
-        (config->output.webrtc_video.active_profile == MEDIA_GATEWAY_WEBRTC_QUALITY_HD)
+        (config->output.webrtc_video.active_profile == IPCAM_WEBRTC_QUALITY_HD)
             ? config->output.webrtc_video.hd.stream_name
             : config->output.webrtc_video.smooth.stream_name;
     LOG_INFO("[MAIN_CFG] parsed light_fps enable=%d normal=%d low_light=%d bright=%d min_switch_ms=%d eval_ms=%d",
@@ -156,7 +156,7 @@ static void log_main_config_snapshot(const MediaGatewayConfig *config)
                  audio_group->encoder.input_channel);
     }
 
-    for (i = 0; i < config->video.stream_count && i < MEDIA_GATEWAY_MAX_STREAMS; ++i)
+    for (i = 0; i < config->video.stream_count && i < IPCAM_MAX_STREAMS; ++i)
     {
         s = &config->video.streams[i];
         webrtc_selected = config->output.switches.enable_webrtc &&
@@ -188,15 +188,15 @@ static void log_main_config_snapshot(const MediaGatewayConfig *config)
 
 int main(int argc, char **argv)
 {
-    MediaGatewayCtx gateway = {};
-    MediaGatewayConfig config = {};
-    GatewaySignalContext signal_context;
+    IpCamCtx ipcam = {};
+    IpCamConfig config = {};
+    IpCamSignalContext signal_context;
     sigset_t exit_signal_set;
     sigset_t previous_signal_set;
     pthread_t signal_thread = {};
     const char *config_path = (argc > 1 && argv[1] && argv[1][0] != '\0') ? argv[1] : "media_gateway.toml";
     int shell_ready = 0;
-    int gateway_ready = 0;
+    int ipcam_ready = 0;
     int signal_mask_ready = 0;
     int signal_thread_ready = 0;
     int pthread_ret = 0;
@@ -223,7 +223,7 @@ int main(int argc, char **argv)
         ret = -1;
         goto out;
     }
-    def_value_get_media_gateway_config(&config);
+    def_value_get_ipcam_config(&config);
     log_set_level((LogLevel)config.system.log.level);
     LOG_INFO("loaded TOML config: %s", def_value_source_path());
 
@@ -242,13 +242,13 @@ int main(int argc, char **argv)
         LOG_WARN("shell command server init failed, runtime shell debug disabled");
     }
 
-    if (media_gateway_init(&gateway, &config) < 0)
+    if (ipcam_init(&ipcam, &config) < 0)
     {
-        LOG_ERROR("failed to initialize media gateway");
+        LOG_ERROR("failed to initialize ipcam");
         ret = -1;
         goto out;
     }
-    gateway_ready = 1;
+    ipcam_ready = 1;
 
     if (shell_ready && debug_command_server_start() != 0)
     {
@@ -256,27 +256,27 @@ int main(int argc, char **argv)
     }
 
     /*
-     * 信号线程只把进程退出请求转换为 media_gateway_stop()。帧源停止、编码 worker
+     * 信号线程只把进程退出请求转换为 ipcam_stop()。帧源停止、编码 worker
      * 回收、MPP 释放以及 V4L2/DMA-BUF 释放仍由原有主流程统一完成。
      */
-    signal_context.gateway = &gateway;
+    signal_context.ipcam = &ipcam;
     signal_context.shutdown_requested.store(false);
-    pthread_ret = pthread_create(&signal_thread, NULL, gateway_signal_thread_main, &signal_context);
+    pthread_ret = pthread_create(&signal_thread, NULL, ipcam_signal_thread_main, &signal_context);
     if (pthread_ret != 0)
     {
-        LOG_ERROR("failed to create gateway signal thread: ret=%d", pthread_ret);
+        LOG_ERROR("failed to create ipcam signal thread: ret=%d", pthread_ret);
         ret = -1;
         goto out;
     }
     signal_thread_ready = 1;
 
-    ret = media_gateway_run(&gateway);
+    ret = ipcam_run(&ipcam);
     /* 网关因信号或内部错误返回后，先回收信号线程，再释放初始化期资源。 */
     signal_context.shutdown_requested.store(true);
     pthread_ret = pthread_join(signal_thread, NULL);
     if (pthread_ret != 0)
     {
-        LOG_ERROR("failed to join gateway signal thread: ret=%d", pthread_ret);
+        LOG_ERROR("failed to join ipcam signal thread: ret=%d", pthread_ret);
         ret = -1;
     }
     signal_thread_ready = 0;
@@ -288,7 +288,7 @@ out:
         pthread_ret = pthread_join(signal_thread, NULL);
         if (pthread_ret != 0)
         {
-            LOG_ERROR("failed to join gateway signal thread during cleanup: ret=%d", pthread_ret);
+            LOG_ERROR("failed to join ipcam signal thread during cleanup: ret=%d", pthread_ret);
             ret = -1;
         }
     }
@@ -297,9 +297,9 @@ out:
     {
         debug_command_server_deinit();
     }
-    if (gateway_ready)
+    if (ipcam_ready)
     {
-        media_gateway_deinit(&gateway);
+        ipcam_deinit(&ipcam);
     }
     if (signal_mask_ready)
     {

@@ -275,7 +275,7 @@ void media_output_log_path_latency(const MediaOutputPathLatencySample *sample)
     /*
      * 时间口径：
      * - dqbuf_to_send_us: 采集帧时间戳到输出发送完成，近似端到端路径耗时。
-     * - encode_us: 编码阶段耗时，由 gateway 入队前写入。
+     * - encode_us: 编码阶段耗时，由 ipcam 入队前写入。
      * - queue_us: 进入输出队列到真正开始发送的等待时间。
      * - output_us: 输出模块实际发送调用耗时。
      */

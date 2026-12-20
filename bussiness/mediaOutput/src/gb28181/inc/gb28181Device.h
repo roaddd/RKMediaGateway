@@ -135,7 +135,7 @@ void gb28181_device_get_media_session(const Gb28181DeviceCtx *ctx, Gb28181MediaS
 /**
  * @brief 外部输入 H264（Annex-B）帧并发送为 GB28181 PS/RTP。
  *
- * 该接口用于复用外部编码链路（例如 mediaGateway 的共享编码输出）。
+ * 该接口用于复用外部编码链路（例如 ipcam 的共享编码输出）。
  * 函数内部会根据当前会话状态决定是否发送：
  * - 无有效会话时直接返回 0（不报错）；
  * - 有效会话时执行 PS 封装 + RTP 发送。

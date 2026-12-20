@@ -107,7 +107,7 @@ static int frame_source_notify_event(MediaFrameSource *source)
 }
 
 /**
- * @brief 将采集线程命令执行结果发送到 gateway 统一结果队列。
+ * @brief 将采集线程命令执行结果发送到 ipcam 统一结果队列。
  */
 static void frame_source_publish_command_result(MediaFrameSource *source,
                                                 const ThreadMessage *command,
@@ -607,7 +607,7 @@ static void *frame_source_thread(void *arg) {
  * @param retry_ms 采集失败后的重试等待时间，单位毫秒。
  * @param max_consecutive_failures 连续采集失败阈值。
  * @param source_index 采集源编号，用于日志和结果回传。
- * @param result_queue gateway 统一结果队列。
+ * @param result_queue ipcam 统一结果队列。
  * @return 成功返回 0，失败返回 -1。
  */
 int media_frame_source_init(MediaFrameSource *source,

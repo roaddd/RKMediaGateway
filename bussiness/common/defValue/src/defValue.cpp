@@ -162,14 +162,14 @@ static int is_audio_encoder_group_field(const std::string &field) {
 static int register_audio_encoder_group(const std::string &name) {
     size_t i = 0;
 
-    if (name.empty() || name.size() >= MEDIA_GATEWAY_AUDIO_ENCODER_GROUP_NAME_SIZE) return -1;
+    if (name.empty() || name.size() >= IPCAM_AUDIO_ENCODER_GROUP_NAME_SIZE) return -1;
     for (i = 0; i < name.size(); ++i) {
         if (!std::isalnum((unsigned char)name[i]) && name[i] != '_' && name[i] != '-') return -1;
     }
     for (i = 0; i < g_audio_encoder_group_names.size(); ++i) {
         if (g_audio_encoder_group_names[i] == name) return 0;
     }
-    if (g_audio_encoder_group_names.size() >= MEDIA_GATEWAY_MAX_AUDIO_ENCODER_GROUPS) return -1;
+    if (g_audio_encoder_group_names.size() >= IPCAM_MAX_AUDIO_ENCODER_GROUPS) return -1;
 
     g_audio_encoder_group_names.push_back(name);
     set_value(audio_encoder_group_key(name, "codec").c_str(), "0");
@@ -528,7 +528,7 @@ static void load_defaults(void) {
     set_value("WEBRTC_ICE_TURN_USERNAME", "");
     set_value("WEBRTC_ICE_TURN_PASSWORD_FILE", "");
     set_value_int("WEBRTC_ICE_RELAY_ONLY", 0);
-    set_value_int("WEBRTC_VIDEO_ACTIVE_PROFILE", MEDIA_GATEWAY_WEBRTC_QUALITY_SMOOTH);
+    set_value_int("WEBRTC_VIDEO_ACTIVE_PROFILE", IPCAM_WEBRTC_QUALITY_SMOOTH);
     set_value("WEBRTC_VIDEO_SMOOTH_STREAM", "sub");
     set_value("WEBRTC_VIDEO_HD_STREAM", "main");
     set_value_int("GATEWAY_FPS", 30);
@@ -704,7 +704,7 @@ static void fill_capture_source(CaptureSourceConfig *source, const char *prefix)
 
 static void fill_audio_source(AudioSourceConfig *audio) {
     size_t i = 0;
-    MediaGatewayAudioEncoderGroupConfig *group = NULL;
+    IpCamAudioEncoderGroupConfig *group = NULL;
     std::string name;
 
     audio->enabled = value_int("AUDIO_ENABLE");
@@ -745,7 +745,7 @@ static void fill_audio_source(AudioSourceConfig *audio) {
 }
 
 /** @description: 从已解析键值表填充浏览器到设备的独立双向语音配置。 */
-static void fill_audio_talkback(MediaGatewayAudioConfig *audio) {
+static void fill_audio_talkback(IpCamAudioConfig *audio) {
     AudioTalkbackConfig *talkback = NULL;
 
     talkback = &audio->talkback.module;
@@ -818,7 +818,7 @@ static void fill_isp_source(IspSourceConfig *isp) {
     isp->controls.dehaze_strength = value_int("ISP_DEHAZE_STRENGTH");
 }
 
-static void fill_stream(MediaGatewayStreamConfig *stream, const char *prefix) {
+static void fill_stream(IpCamStreamConfig *stream, const char *prefix) {
     std::string p(prefix);
     int stream_id_length = 0;
 
@@ -842,7 +842,7 @@ static void fill_stream(MediaGatewayStreamConfig *stream, const char *prefix) {
     stream->qp_max_step = value_int((p + "QP_MAX_STEP").c_str());
 
     /*
-     * 读取每路码流的动态编码档位。缺失或非法字段会在 mediaGateway 配置
+     * 读取每路码流的动态编码档位。缺失或非法字段会在 ipcam 配置
      * 归一化阶段补齐，保证运行期下发给 MPP 的 profile 是完整的。
      */
     stream->dynamic_profiles.low_light.fps = value_int((p + "DYNAMIC_LOW_FPS").c_str());
@@ -963,12 +963,12 @@ int def_value_init(const char *config_path) {
     return 0;
 }
 
-void def_value_get_media_gateway_config(MediaGatewayConfig *config) {
+void def_value_get_ipcam_config(IpCamConfig *config) {
     if (!config) {
         return;
     }
 
-    *config = MediaGatewayConfig();
+    *config = IpCamConfig();
     config->output.switches.enable_rtsp = value_int("GATEWAY_ENABLE_RTSP");
     config->output.switches.enable_rtmp = value_int("GATEWAY_ENABLE_RTMP");
     config->output.switches.enable_gb28181 = value_int("GATEWAY_ENABLE_GB28181");
@@ -1042,7 +1042,7 @@ void def_value_get_media_gateway_config(MediaGatewayConfig *config) {
              sizeof(config->output.webrtc_shared.ice.turn.password_file), "%s", value_string("WEBRTC_ICE_TURN_PASSWORD_FILE"));
     config->output.webrtc_shared.ice.relay_only = value_int("WEBRTC_ICE_RELAY_ONLY");
     config->output.webrtc_video.active_profile =
-        static_cast<MediaGatewayWebRtcQualityProfile>(value_int("WEBRTC_VIDEO_ACTIVE_PROFILE"));
+        static_cast<IpCamWebRtcQualityProfile>(value_int("WEBRTC_VIDEO_ACTIVE_PROFILE"));
     config->output.webrtc_video.smooth.stream_name = value_string("WEBRTC_VIDEO_SMOOTH_STREAM");
     config->output.webrtc_video.hd.stream_name = value_string("WEBRTC_VIDEO_HD_STREAM");
     config->output.webrtc_video.selected_stream_index = -1;

@@ -1,5 +1,5 @@
 ﻿cmake_minimum_required(VERSION 3.10)
-project(RKMediaGateway VERSION 1.0 LANGUAGES C CXX)
+project(RKIPCam VERSION 1.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -24,9 +24,9 @@ include_directories(${PROJECT_SOURCE_DIR}/bussiness/audioFrameSource/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/audioEncoder/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/mppEncoder/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/mediaCore/inc)
-include_directories(${PROJECT_SOURCE_DIR}/bussiness/mediaGateway/inc)
+include_directories(${PROJECT_SOURCE_DIR}/bussiness/ipcam/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/videoFrameRate/inc)
-include_directories(${PROJECT_SOURCE_DIR}/bussiness/mediaGateway/src/debug/inc)
+include_directories(${PROJECT_SOURCE_DIR}/bussiness/ipcam/src/debug/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/mediaFrameSource/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/mediaOutput/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/mediaOutput/src/webRTC/inc)
@@ -117,8 +117,8 @@ file(GLOB_RECURSE AUDIO_ENCODER_CPP_SRC ${PROJECT_SOURCE_DIR}/bussiness/audioEnc
 set(AUDIO_ENCODER_SRC ${AUDIO_ENCODER_C_SRC} ${AUDIO_ENCODER_CPP_SRC})
 file(GLOB MPP_ENCODER_SRC ${PROJECT_SOURCE_DIR}/bussiness/mppEncoder/src/*.c)
 file(GLOB MEDIA_CORE_SRC ${PROJECT_SOURCE_DIR}/bussiness/mediaCore/src/*.c)
-file(GLOB MEDIA_GATEWAY_SRC ${PROJECT_SOURCE_DIR}/bussiness/mediaGateway/src/*.c)
-file(GLOB MEDIA_GATEWAY_DEBUG_SRC ${PROJECT_SOURCE_DIR}/bussiness/mediaGateway/src/debug/src/*.c)
+file(GLOB IPCAM_SRC ${PROJECT_SOURCE_DIR}/bussiness/ipcam/src/*.c)
+file(GLOB IPCAM_DEBUG_SRC ${PROJECT_SOURCE_DIR}/bussiness/ipcam/src/debug/src/*.c)
 file(GLOB MEDIA_FRAME_SOURCE_SRC ${PROJECT_SOURCE_DIR}/bussiness/mediaFrameSource/src/*.c)
 file(GLOB_RECURSE MEDIA_OUTPUT_C_SRC ${PROJECT_SOURCE_DIR}/bussiness/mediaOutput/src/*.c)
 file(GLOB_RECURSE MEDIA_OUTPUT_CPP_SRC ${PROJECT_SOURCE_DIR}/bussiness/mediaOutput/src/*.cpp)
@@ -375,14 +375,14 @@ if(BUILD_TARGET STREQUAL "mpp_test" OR BUILD_TARGET STREQUAL "all")
     )
 endif()
 
-if(BUILD_TARGET STREQUAL "rtsp_gateway" OR BUILD_TARGET STREQUAL "all")
-    set(GATEWAY_OUTPUT_SRC
-        ${MEDIA_GATEWAY_SRC}
-        ${MEDIA_GATEWAY_DEBUG_SRC}
+if(BUILD_TARGET STREQUAL "rk_ipcam" OR BUILD_TARGET STREQUAL "all")
+    set(IPCAM_OUTPUT_SRC
+        ${IPCAM_SRC}
+        ${IPCAM_DEBUG_SRC}
         ${MEDIA_OUTPUT_SRC}
     )
 
-    add_executable(rtsp_gateway
+    add_executable(rk_ipcam
         ${PROJECT_SOURCE_DIR}/main/main.cpp
         ${V4L2_CAPTURE_SRC}
         ${AUDIO_CAPTURE_SRC}
@@ -400,36 +400,36 @@ if(BUILD_TARGET STREQUAL "rtsp_gateway" OR BUILD_TARGET STREQUAL "all")
         ${THREAD_MESSAGE_QUEUE_SRC}
         ${debug_command_SRC}
         ${SYSTEM_DEBUG_SRC}
-        ${GATEWAY_OUTPUT_SRC}
+        ${IPCAM_OUTPUT_SRC}
     )
-    target_link_libraries(rtsp_gateway PRIVATE media_capability video_frame_rate rockchip_mpp rtsp_server eXosip2 osip2 osipparser2 ssl crypto logger pthread m)
-    target_enable_webrtc_output(rtsp_gateway)
-    target_enable_opus_codec(rtsp_gateway)
+    target_link_libraries(rk_ipcam PRIVATE media_capability video_frame_rate rockchip_mpp rtsp_server eXosip2 osip2 osipparser2 ssl crypto logger pthread m)
+    target_enable_webrtc_output(rk_ipcam)
+    target_enable_opus_codec(rk_ipcam)
     if(ENABLE_RKAIQ)
-        target_compile_definitions(rtsp_gateway PRIVATE ENABLE_RKAIQ=1)
-        target_link_libraries(rtsp_gateway PRIVATE rkaiq)
+        target_compile_definitions(rk_ipcam PRIVATE ENABLE_RKAIQ=1)
+        target_link_libraries(rk_ipcam PRIVATE rkaiq)
     endif()
     if(ENABLE_RTMP)
-        target_compile_definitions(rtsp_gateway PRIVATE ENABLE_RTMP_OUTPUT=1)
+        target_compile_definitions(rk_ipcam PRIVATE ENABLE_RTMP_OUTPUT=1)
         if(LIBRTMP_INCLUDE_DIR AND LIBRTMP_LIBRARY)
-            target_include_directories(rtsp_gateway SYSTEM PRIVATE ${LIBRTMP_INCLUDE_DIR} ${LIBRTMP_COMPAT_INCLUDE_DIR})
-            target_link_libraries(rtsp_gateway PRIVATE ${LIBRTMP_LIBRARY})
-            target_compile_definitions(rtsp_gateway PRIVATE ENABLE_RTMP_LIBRTMP=1)
+            target_include_directories(rk_ipcam SYSTEM PRIVATE ${LIBRTMP_INCLUDE_DIR} ${LIBRTMP_COMPAT_INCLUDE_DIR})
+            target_link_libraries(rk_ipcam PRIVATE ${LIBRTMP_LIBRARY})
+            target_compile_definitions(rk_ipcam PRIVATE ENABLE_RTMP_LIBRTMP=1)
         else()
             message(WARNING "ENABLE_RTMP=ON but librtmp not found; building RTMP skeleton without real transport")
         endif()
     endif()
-    target_link_alsa_audio(rtsp_gateway)
-    target_enable_fdk_aac_encoder(rtsp_gateway)
-    set_target_properties(rtsp_gateway PROPERTIES
+    target_link_alsa_audio(rk_ipcam)
+    target_enable_fdk_aac_encoder(rk_ipcam)
+    set_target_properties(rk_ipcam PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
     )
 endif()
 
 if(BUILD_TARGET STREQUAL "dual_output_test" OR BUILD_TARGET STREQUAL "all")
     set(DUAL_OUTPUT_SRC
-        ${MEDIA_GATEWAY_SRC}
-        ${MEDIA_GATEWAY_DEBUG_SRC}
+        ${IPCAM_SRC}
+        ${IPCAM_DEBUG_SRC}
         ${MEDIA_OUTPUT_SRC}
     )
 
@@ -496,8 +496,8 @@ if(BUILD_TARGET STREQUAL "all_services" OR BUILD_TARGET STREQUAL "gb28181_device
         ${debug_command_SRC}
         ${SYSTEM_DEBUG_SRC}
         ${MEDIA_OUTPUT_SRC}
-        ${MEDIA_GATEWAY_SRC}
-        ${MEDIA_GATEWAY_DEBUG_SRC}
+        ${IPCAM_SRC}
+        ${IPCAM_DEBUG_SRC}
     )
     target_link_libraries(all_services PRIVATE media_capability video_frame_rate rockchip_mpp rtsp_server eXosip2 osip2 osipparser2 ssl crypto logger pthread m)
     target_enable_webrtc_output(all_services)

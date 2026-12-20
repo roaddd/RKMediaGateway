@@ -49,7 +49,7 @@ static void init_validation(MediaVideoCapabilityValidation *validation) {
 /**
  * @brief 返回候选配置是否命中实测组合。
  *
- * 当前精确放行1080p60 + 720p30，用于继续执行正式gateway链路的固定负载验证。
+ * 当前精确放行1080p60 + 720p30，用于继续执行正式ipcam链路的固定负载验证。
  * 该白名单不会提高通用总像素预算，也不会放行720p60等其它超预算组合。
  * 匹配按启用码流集合进行，不依赖主、子码流在配置数组中的排列顺序。
  */

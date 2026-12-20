@@ -2,7 +2,7 @@
  * @file webrtcRuntime.h
  * @brief 定义网关内所有 WebRTC 输出共享的 ICE 与云端信令运行时。
  *
- * 运行时由 mediaGateway 创建和销毁。各输出只借用其中的 ICE 配置快照以及
+ * 运行时由 ipcam 创建和销毁。各输出只借用其中的 ICE 配置快照以及
  * 唯一的云端设备连接，不拥有这些共享资源。
  */
 #ifndef __WEBRTC_RUNTIME_H__

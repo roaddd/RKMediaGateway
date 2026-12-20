@@ -50,7 +50,7 @@ typedef struct {
 } AudioFrameSourceSlot;
 
 typedef struct {
-    AudioCaptureCtx *capture;         /* 外部音频采集上下文，生命周期由 gateway 管理。 */
+    AudioCaptureCtx *capture;         /* 外部音频采集上下文，生命周期由 ipcam 管理。 */
     pthread_t thread;                 /* 独立采集线程。 */
     pthread_mutex_t lock;             /* 保护 ring 状态和运行标志。 */
     pthread_cond_t cond;              /* 新帧到达或停止时唤醒消费者。 */

@@ -4,7 +4,7 @@
  *
  * 该模块只负责 RKAIQ sysctl 的初始化、prepare、start、stop 和 deinit，
  * 不直接参与 V4L2 取帧、MPP 编码或输出分发。公共头文件使用 void*
- * 保存 RKAIQ 内部上下文，避免上层 mediaGateway 直接依赖 RKAIQ 头文件。
+ * 保存 RKAIQ 内部上下文，避免上层 ipcam 直接依赖 RKAIQ 头文件。
  */
 #ifndef __ISP_CONTROLLER_H__
 #define __ISP_CONTROLLER_H__
@@ -126,7 +126,7 @@ typedef struct {
 /**
  * @brief ISP 控制器初始化和运行策略总配置。
  *
- * 该结构体由 mediaGateway 配置转换而来，按功能域组合生命周期、sensor/IQ、
+ * 该结构体由 ipcam 配置转换而来，按功能域组合生命周期、sensor/IQ、
  * 图像控制、健康诊断和低照度优化策略，避免所有配置字段平铺在同一层。
  */
 typedef struct {

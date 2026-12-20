@@ -37,7 +37,7 @@ public:
 
     /**
      * @brief 开始记录一帧即将进入 packetizer 的 H.264 数据。
-     * @param[in] frameId gateway 视频帧序号。
+     * @param[in] frameId ipcam 视频帧序号。
      * @param[in] ptsUs 编码帧 PTS，单位微秒。
      * @param[in] encodedBytes 编码帧字节数。
      * @param[in] keyFrame 是否为关键帧。

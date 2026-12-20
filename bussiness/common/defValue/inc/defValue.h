@@ -1,7 +1,7 @@
 #ifndef __DEF_VALUE_H__
 #define __DEF_VALUE_H__
 
-#include "mediaGateway.h"
+#include "ipcam.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -10,8 +10,8 @@ extern "C" {
 /* Load the required TOML file and apply its values over the compiled defaults. */
 int def_value_init(const char *config_path);
 
-/* Fill the whole gateway config in one call. */
-void def_value_get_media_gateway_config(MediaGatewayConfig *config);
+/* Fill the whole ipcam config in one call. */
+void def_value_get_ipcam_config(IpCamConfig *config);
 
 /* Whether the last init loaded a config file successfully. */
 int def_value_loaded(void);

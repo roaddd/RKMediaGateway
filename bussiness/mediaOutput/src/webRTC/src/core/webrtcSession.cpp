@@ -578,7 +578,7 @@ bool WebRtcSession::sendVideoFrame(const WebRtcVideoFrame &frame)
     sendStart = std::chrono::steady_clock::now();
     try {
         /*
-         * 在调用 packetizer 前登记 gateway frame_id。packetizer 输出会同步经过
+         * 在调用 packetizer 前登记 ipcam frame_id。packetizer 输出会同步经过
          * WebRtcRtpFrameDiagnostics，从而把编码帧、RTP timestamp 和序列号范围关联起来。
          */
         if (rtpDiagnostics) {

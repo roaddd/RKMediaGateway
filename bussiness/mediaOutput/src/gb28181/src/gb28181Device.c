@@ -1437,7 +1437,7 @@ int gb28181_device_init(Gb28181DeviceCtx *ctx, const Gb28181DeviceConfig *config
     memset(ctx, 0, sizeof(*ctx));
     fill_default_config(&ctx->config, config);
     /*
-     * external_media_input=1: 由外部模块提供 H264（例如 mediaGateway 的共享编码输出）；
+     * external_media_input=1: 由外部模块提供 H264（例如 ipcam 的共享编码输出）；
      * external_media_input=0: 本模块自管 V4L2 + MPP。
      */
     if (!ctx->config.external_media_input)

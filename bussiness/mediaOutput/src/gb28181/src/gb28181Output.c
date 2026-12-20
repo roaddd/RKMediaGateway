@@ -12,7 +12,7 @@
 
 /*
  * GB28181 output 的职责：
- * 1. 作为 mediaGateway 的一个输出通道（MediaOutput）接收编码后的视频包；
+ * 1. 作为 ipcam 的一个输出通道（MediaOutput）接收编码后的视频包；
  * 2. 将 MediaPacket(H264 Annex-B) 转交给 gb28181Device 模块封装并发送；
  * 3. 管理 gb28181Device 的生命周期与 SIP 事件线程。
  */
@@ -66,7 +66,7 @@ static void fill_default_config(MediaOutputGb28181Config *dst, const MediaOutput
 /*
  * 将 output 配置转换为 gb28181Device 配置。
  * 强制 external_media_input=1：表示 gb28181Device 不再自己初始化 V4L2/MPP，
- * 而是复用 mediaGateway 共享编码链路，由本 output 注入 H264。
+ * 而是复用 ipcam 共享编码链路，由本 output 注入 H264。
  */
 static void build_device_config(const MediaOutputGb28181Config *src, Gb28181DeviceConfig *dst) {
     memset(dst, 0, sizeof(*dst));

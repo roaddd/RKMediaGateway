@@ -1,16 +1,16 @@
 extern "C" {
-#include "mediaGateway.h"
+#include "ipcam.h"
 #include "debugCommandServer.h"
 #include "systemDebug.h"
 }
 
 int main() {
-    MediaGatewayCtx gateway;
-    MediaGatewayConfig config = {0};
+    IpCamCtx ipcam;
+    IpCamConfig config = {0};
     int shell_ready = 0;
 
     /* This executable is a manual integration test for concurrent RTSP + RTMP publishing.
-     * The gateway keeps one encoder and fans the resulting H.264 stream out to two independent outputs.
+     * The ipcam keeps one encoder and fans the resulting H.264 stream out to two independent outputs.
      * Use it when validating queue isolation, reconnect behavior and dual-protocol interoperability.
      */
     config.output.switches.enable_rtsp = 1;
@@ -43,7 +43,7 @@ int main() {
         system_debug_init();
     }
 
-    if (media_gateway_init(&gateway, &config) < 0) {
+    if (ipcam_init(&ipcam, &config) < 0) {
         if (shell_ready) {
             debug_command_server_deinit();
         }
@@ -54,12 +54,12 @@ int main() {
         if (shell_ready) {
             debug_command_server_start();
         }
-        int ret = media_gateway_run(&gateway);
+        int ret = ipcam_run(&ipcam);
         /* 调试线程退出后才能释放网关的控制通知资源。 */
         if (shell_ready) {
             debug_command_server_deinit();
         }
-        media_gateway_deinit(&gateway);
+        ipcam_deinit(&ipcam);
         return ret;
     }
 }

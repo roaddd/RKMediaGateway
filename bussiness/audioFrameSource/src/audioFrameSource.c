@@ -38,7 +38,7 @@ static int audio_frame_source_should_run(AudioFrameSource *source) {
 
 /*
  * 寻找可写槽位。
- * 优先使用空槽；ring 满时覆盖最旧且未被 gateway 使用的帧，保持实时性优先。
+ * 优先使用空槽；ring 满时覆盖最旧且未被 ipcam 使用的帧，保持实时性优先。
  */
 static int audio_frame_source_find_write_slot(AudioFrameSource *source) {
     int i;
@@ -86,7 +86,7 @@ static int audio_frame_source_update_read_slot(AudioFrameSource *source) {
     return best;
 }
 
-/* 将 AudioCaptureFrame 拷贝到 ring slot，并发布给 gateway 消费。 */
+/* 将 AudioCaptureFrame 拷贝到 ring slot，并发布给 ipcam 消费。 */
 static int audio_frame_source_publish(AudioFrameSource *source, const AudioCaptureFrame *capture_frame) {
     int slot_idx;
     AudioFrameSourceSlot *slot;

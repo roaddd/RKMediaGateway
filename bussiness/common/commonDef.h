@@ -57,8 +57,8 @@ typedef enum {
 #define DEFAULT_DYNAMIC_FPS_LOW_LIGHT_CONFIRM_MS 15000   /* 低照场景切换到 15fps 前的默认确认时长，单位毫秒。 */
 #define DEFAULT_ADAPTIVE_MIN_BITRATE (512 * 1024)        /* 联合控制默认最低码率，单位 bit/s。 */
 #define DEFAULT_ADAPTIVE_MAX_BITRATE (8 * 1024 * 1024)   /* 联合控制默认最高码率，单位 bit/s。 */
-#define MEDIA_GATEWAY_RESULT_QUEUE_CAPACITY 32           /* worker 执行结果队列容量。 */
-#define MEDIA_GATEWAY_MAX_RESULTS_PER_LOOP 16            /* 单次主循环最多处理的执行结果数量。 */
-#define MEDIA_GATEWAY_COMMAND_RETRY_MS 1000              /* 控制命令失败后的重试间隔。 */
+#define IPCAM_RESULT_QUEUE_CAPACITY 32           /* worker 执行结果队列容量。 */
+#define IPCAM_MAX_RESULTS_PER_LOOP 16            /* 单次主循环最多处理的执行结果数量。 */
+#define IPCAM_COMMAND_RETRY_MS 1000              /* 控制命令失败后的重试间隔。 */
 
 #endif /* __COMMON_DEF_H__ */

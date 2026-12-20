@@ -11,9 +11,9 @@ add_subdirectory(webRTC)
 add_subdirectory(MPP)
 add_subdirectory(capability)
 
-if(BUILD_TARGET STREQUAL "gateway_config_test" OR
-   BUILD_TARGET STREQUAL "gateway_config_report_test" OR BUILD_TARGET STREQUAL "all")
-    add_subdirectory(mediaGateway)
+if(BUILD_TARGET STREQUAL "ipcam_config_test" OR
+   BUILD_TARGET STREQUAL "ipcam_config_report_test" OR BUILD_TARGET STREQUAL "all")
+    add_subdirectory(ipcam)
 endif()
 
 if(BUILD_TARGET STREQUAL "audio_processing_test" OR

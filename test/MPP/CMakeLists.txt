@@ -1,2 +1,2 @@
 add_subdirectory(standalone_capacity)
-add_subdirectory(gateway_pipeline)
+add_subdirectory(ipcam_pipeline)

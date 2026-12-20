@@ -20,7 +20,7 @@ struct WebRtcRtpFrameStats {
     bool keyFrame = false; /* 输入 packetizer 的编码帧是否为关键帧。 */
     bool sendAccepted = false; /* Track::sendFrame 是否正常返回；不表示 UDP 已成功送达。 */
     bool markerSeen = false; /* 该帧最后一个 RTP 包是否观察到 Marker 位。 */
-    uint64_t frameId = 0; /* gateway 视频帧序号。 */
+    uint64_t frameId = 0; /* ipcam 视频帧序号。 */
     uint64_t ptsUs = 0; /* 输入编码帧 PTS，单位微秒。 */
     uint64_t encodedBytes = 0; /* 输入 packetizer 的 H.264 编码帧字节数。 */
     uint64_t rtpPackets = 0; /* packetizer 为该帧生成的 RTP 包数。 */
