@@ -32,7 +32,6 @@ static pthread_mutex_t g_log_lock = PTHREAD_MUTEX_INITIALIZER;
 static LogLevel g_log_level = LOG_LEVEL_INFO;
 static FILE *g_log_file = NULL;
 static int g_log_file_open_failed = 0;
-static int g_immediate_flush = 0;
 
 /*
  * 从完整路径里取文件名。
@@ -130,12 +129,6 @@ void log_set_level(LogLevel level) {
     pthread_mutex_unlock(&g_log_lock);
 }
 
-void log_set_immediate_flush(int enabled) {
-    pthread_mutex_lock(&g_log_lock);
-    g_immediate_flush = enabled ? 1 : 0;
-    pthread_mutex_unlock(&g_log_lock);
-}
-
 LogLevel log_get_level(void) {
     LogLevel level;
 
@@ -215,7 +208,7 @@ void log_write(LogLevel level, const char *file, const char *func, int line, con
 
     if (enable_color) fprintf(out, "%s", LOG_COLOR_RESET);
     fputc('\n', out);
-    if (out == stdout || out == stderr || g_immediate_flush) {
+    if (out == stdout || out == stderr) {
         fflush(out);
     }
     pthread_mutex_unlock(&g_log_lock);
