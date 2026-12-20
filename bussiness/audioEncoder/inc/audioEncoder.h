@@ -124,6 +124,13 @@ int audio_encoder_manager_encode(AudioEncoderManagerHandle *handle,
                                  const AudioEncoderPcmInput *input,
                                  AudioEncoderOutput *output);
 
+/**
+ * @brief 输入被主动跳过后重置指定编码组的缓存和时间戳。
+ * @note 与 encode 和 drain 一样，由同一个音频编码线程串行调用。
+ */
+int audio_encoder_manager_reset_after_gap(AudioEncoderManagerHandle *handle,
+                                          AudioEncoderRuntimeGroupId group_id);
+
 /** @description: 提取剩余的完整编码包。成功且 output->size 为 0 表示无需继续提取。 */
 int audio_encoder_manager_drain(AudioEncoderManagerHandle *handle,
                                 AudioEncoderRuntimeGroupId group_id,

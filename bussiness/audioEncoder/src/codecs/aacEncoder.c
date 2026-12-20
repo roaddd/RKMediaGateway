@@ -190,6 +190,34 @@ int aac_encoder_init(AacEncoderCtx *ctx, const AacEncoderConfig *config)
 }
 
 /**
+ * @brief 重置 FDK 编码状态及本地 PCM 和时间戳基准。
+ */
+int aac_encoder_reset(AacEncoderCtx *ctx)
+{
+    HANDLE_AACENCODER handle = NULL;
+
+    if (!ctx || !ctx->initialized)
+    {
+        LOG_ERROR("aac_encoder_reset failed: encoder is not initialized");
+        return -1;
+    }
+    if (!ctx->has_first_pts)
+        return 0;
+
+    handle = (HANDLE_AACENCODER)ctx->handle;
+    /* 使用原参数重置编码历史与内部缓存，保留已分配的外部缓冲区。 */
+    if (aac_check_fdk("AACENC_CONTROL_STATE", aacEncoder_SetParam(handle, AACENC_CONTROL_STATE, AACENC_INIT_ALL)) != 0 ||
+        aac_check_fdk("aacEncEncode reset", aacEncEncode(handle, NULL, NULL, NULL, NULL)) != 0)
+        return -1;
+
+    ctx->pcm_count = 0;
+    ctx->first_pts_us = 0;
+    ctx->output_samples = 0;
+    ctx->has_first_pts = 0;
+    return 0;
+}
+
+/**
  * @brief 将一批 PCM 追加到待编码缓冲区，再尝试输出一个 AAC 访问单元。
  * @param ctx 已初始化的 AAC 编码上下文。
  * @param pcm 按上下文声道数交错排列的 S16LE PCM。

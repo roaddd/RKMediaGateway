@@ -28,10 +28,12 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -42,6 +44,7 @@
 #define MEDIA_GATEWAY_CAPTURE_FPS_MAX_RATIO 1.20
 #define MEDIA_GATEWAY_CAPTURE_FPS_MISMATCH_CONFIRM_WINDOWS 3U
 #define MEDIA_GATEWAY_CAPTURE_FPS_WARNING_REPEAT_WINDOWS 6U
+#define MEDIA_GATEWAY_NETWORK_CONTROL_POLL_MS 1 /* 保留已开启网络策略时的连续命中判定节奏。 */
 
 typedef enum {
     MEDIA_GATEWAY_FPS_TRANSITION_IDLE = 0,
@@ -1667,6 +1670,14 @@ int media_gateway_init(MediaGatewayCtx *ctx, const MediaGatewayConfig *config)
         LOG_ERROR("init gateway base");
         return -1;
     }
+    /* 在调试和退出线程启动前创建通知 fd，释放时先回收所有通知方。 */
+    ctx->control_event_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (ctx->control_event_fd < 0)
+    {
+        LOG_ERROR("media_gateway_init failed: control eventfd errno=%d(%s)", errno, strerror(errno));
+        goto fail;
+    }
+    ctx->control_event_ready = 1;
     /* 初始化ISP控制 */
     if (init_gateway_isp(ctx) != 0)
     {
@@ -2358,7 +2369,7 @@ static void cancel_video_control_transition_for_target_change(MediaGatewayCtx *c
 /**
  * @brief 驱动运行期视频控制异步切换事务。
  *
- * 本函数由 run_gateway_once 周期性调用，是亮度帧率策略、网络自适应策略与资源工作线程之间
+ * 本函数由 process_gateway_control_and_stats 调用，是亮度帧率策略、网络自适应策略与资源工作线程之间
  * 的异步协调器。函数本身只读取状态、收集结果和投递命令，不直接调用
  * V4L2 ioctl 或 MPP control，因此不会因硬件配置操作阻塞主循环的帧调度。
  *
@@ -2871,30 +2882,32 @@ static int check_capture_fps_consistency(MediaGatewayCtx *ctx,
 }
 
 /**
- * @description: 执行一次 run 主循环控制调度。
- * 视频编码线程已经通过 eventfd 直接等待各自帧源，主循环只负责错误检查、
- * 自适应控制和周期统计，不再搬运视频帧。
+ * @brief 唤醒后处理网关控制事务和到期的统计任务。
+ * @param ctx 网关运行上下文。
+ * @param res 主循环持有的帧源、控制结果队列和事务状态。
+ * @return 0 表示继续运行，-1 表示控制或统计任务遇到错误。
  */
-static int run_gateway_once(MediaGatewayCtx *ctx, MediaGatewayRunResources *res)
+static int process_gateway_control_and_stats(MediaGatewayCtx *ctx,
+                                             MediaGatewayRunResources *res)
 {
     if (!ctx || !res)
     {
-        LOG_ERROR("run_gateway_once failed: ctx=%p res=%p",
+        LOG_ERROR("process_gateway_control_and_stats failed: ctx=%p res=%p",
                   (void *)ctx,
                   (void *)res);
         return -1;
     }
 
-    /* 检查 pipeline 状态 */
+    /* 检查 pipeline 状态, todo:这里pipeline有错误就退出进程吗，不太合适吧 */
     if (media_gateway_pipeline_get_ret(&res->pipeline) != 0)
     {
-        LOG_ERROR("run_gateway_once failed: pipeline ret");
+        LOG_ERROR("process_gateway_control_and_stats failed: pipeline ret");
         return -1;
     }
-
+    /* todo:这一步是不是可以省掉呢，直接在shell命令中通过media_frame_source_get_stats获取也可以吧 */
     if (refresh_capture_source_stats(ctx, res, 0) != MEDIA_OK)
     {
-        LOG_ERROR("run_gateway_once failed: refresh capture source stats");
+        LOG_ERROR("process_gateway_control_and_stats failed: refresh capture source stats");
         return -1;
     }
 
@@ -2904,15 +2917,100 @@ static int run_gateway_once(MediaGatewayCtx *ctx, MediaGatewayRunResources *res)
     /* 使用实际DQBUF帧计数闭环校验控制事务记录的Sensor目标帧率。 */
     if (check_capture_fps_consistency(ctx, res) != MEDIA_OK)
     {
-        LOG_ERROR("run_gateway_once failed: check capture fps consistency");
+        LOG_ERROR("process_gateway_control_and_stats failed: check capture fps consistency");
         return -1;
     }
 
     pthread_mutex_lock(&ctx->metrics.lock);
     media_gateway_log_throughput_if_due(ctx);
     pthread_mutex_unlock(&ctx->metrics.lock);
-    /* 媒体线程已经事件驱动，主循环只需短暂退避，避免控制状态检查空转占满 CPU。 */
-    usleep(1000);
+    return 0;
+}
+
+void media_gateway_notify_control(MediaGatewayCtx *ctx)
+{
+    uint64_t count = 1;
+    ssize_t written = 0;
+
+    if (!ctx || !ctx->control_event_ready)
+        return;
+
+    do
+    {
+        written = write(ctx->control_event_fd, &count, sizeof(count));
+    } while (written < 0 && errno == EINTR);
+    /* 计数器已满时 fd 仍然可读，已排队的唤醒足以让主循环处理状态。 */
+    if (written < 0 && errno != EAGAIN)
+        LOG_ERROR("media_gateway_notify_control failed: errno=%d(%s)", errno, strerror(errno));
+}
+
+/** @brief 适配结果队列的通知回调，采集和编码线程共用同一个通知 fd。 */
+static void notify_gateway_result(void *user_data)
+{
+    media_gateway_notify_control(user_data);
+}
+
+/**
+ * @brief 等待控制结果、手动命令、停止请求或下一次定期检查。
+ * @details 首次进入时采集统计已经到期。后续每 100 ms 刷新一次；
+ *          亮度评估和失败重试存在更早的截止时间时，
+ *          提前唤醒；启用网络策略时保留原有评估节奏，避免改变连续命中确认时间。
+ */
+static int wait_for_gateway_control(const MediaGatewayCtx *ctx,
+                                    const MediaGatewayRunResources *res)
+{
+    struct pollfd fd = { .fd = ctx->control_event_fd, .events = POLLIN };
+    uint64_t now_us = media_gateway_get_now_us();
+    uint64_t deadline_us = now_us;
+    uint64_t retry_us = res->video_control_transition.retry_after_ts_us;
+    const MediaGatewayLightFpsPolicyConfig *light = &ctx->config.policy.light_fps;
+    int timeout_ms = 0;
+    int ret = 0;
+    uint64_t count = 0;
+    ssize_t received = 0;
+
+    if (res->last_capture_stats_refresh_us != 0)
+        deadline_us = res->last_capture_stats_refresh_us + MEDIA_GATEWAY_CAPTURE_STATS_REFRESH_INTERVAL_US;
+    if (retry_us > now_us && retry_us < deadline_us)
+        deadline_us = retry_us;
+    if (light->enabled && !ctx->policy.light_fps.manual_override &&
+        light->timing.evaluate_interval_ms > 0)
+    {
+        uint64_t evaluate_us = ctx->policy.light_fps.last_evaluate_ts_us +
+                               (uint64_t)light->timing.evaluate_interval_ms * 1000ULL;
+        if (evaluate_us < deadline_us)
+            deadline_us = evaluate_us;
+    }
+    if (ctx->config.policy.network_encode.enabled &&
+        deadline_us > now_us + (uint64_t)MEDIA_GATEWAY_NETWORK_CONTROL_POLL_MS * 1000ULL)
+        deadline_us = now_us + (uint64_t)MEDIA_GATEWAY_NETWORK_CONTROL_POLL_MS * 1000ULL;
+
+    /* 信号打断 poll 时，继续等原来的截止时间。 */
+    do
+    {
+        now_us = media_gateway_get_now_us();
+        timeout_ms = deadline_us > now_us ? (int)((deadline_us - now_us + 999ULL) / 1000ULL) : 0;
+        ret = poll(&fd, 1, timeout_ms);
+    } while (ret < 0 && errno == EINTR);
+    if (ret == 0)
+        return 0;
+    if (ret < 0 || (fd.revents & (POLLERR | POLLHUP | POLLNVAL)))
+    {
+        LOG_ERROR("wait_for_gateway_control failed: poll ret=%d revents=0x%x errno=%d",
+                  ret, fd.revents, ret < 0 ? errno : 0);
+        return -1;
+    }
+
+    /* 返回后由主循环处理队列和已提交的状态。新通知留给下一次等待。 */
+    do
+    {
+        received = read(fd.fd, &count, sizeof(count));
+    } while (received < 0 && errno == EINTR);
+    if (received < 0 && errno != EAGAIN)
+    {
+        LOG_ERROR("wait_for_gateway_control failed: eventfd read errno=%d(%s)", errno, strerror(errno));
+        return -1;
+    }
     return 0;
 }
 
@@ -2979,6 +3077,8 @@ int media_gateway_run(MediaGatewayCtx *ctx)
         goto out;
     }
     res.result_queue_inited = 1;
+    res.result_queue.notify_push = notify_gateway_result;
+    res.result_queue.notify_push_data = ctx;
 
     /*
      * 先启动音频帧源，再启动直接等待它的音频编码 worker。
@@ -3016,15 +3116,23 @@ int media_gateway_run(MediaGatewayCtx *ctx)
         ret = -1;
         goto out;
     }
-    /* 进入主循环 */
     while (media_gateway_is_running(ctx))
     {
-        if (run_gateway_once(ctx, &res) != 0)
-        {
-            ret = -1;
+        ret = wait_for_gateway_control(ctx, &res);
+        if (ret != 0)
             break;
-        }
+
+        /* 停止通知唤醒主循环后直接进入清理。 */
+        if (!media_gateway_is_running(ctx))
+            break;
+
+        ret = process_gateway_control_and_stats(ctx, &res);
+        if (ret != 0)
+            break;
     }
+    /* worker 可能在主循环阻塞时标记失败并请求退出，退出前读取其失败状态。 */
+    if (media_gateway_pipeline_get_ret(&res.pipeline) != 0)
+        ret = -1;
 
 out:
     cleanup_run_resources(ctx, &res);
@@ -3050,8 +3158,9 @@ void media_gateway_stop(MediaGatewayCtx *ctx)
 {
     if (!ctx)
         return;
-    /* 本函数只发布停止请求，资源由 run 返回后的既定清理链路统一释放。 */
+    /* 先发布停止状态再唤醒主循环，资源由既定清理链路统一释放。 */
     __atomic_store_n(&ctx->running, 0, __ATOMIC_RELEASE);
+    media_gateway_notify_control(ctx);
 }
 
 /**
@@ -3124,6 +3233,11 @@ void media_gateway_deinit(MediaGatewayCtx *ctx)
     {
         pthread_mutex_destroy(&ctx->metrics.lock);
         ctx->metrics.lock_ready = 0;
+    }
+    if (ctx->control_event_ready)
+    {
+        close(ctx->control_event_fd);
+        ctx->control_event_ready = 0;
     }
     memset(&ctx->config, 0, sizeof(ctx->config));
     __atomic_store_n(&ctx->running, 0, __ATOMIC_RELEASE);

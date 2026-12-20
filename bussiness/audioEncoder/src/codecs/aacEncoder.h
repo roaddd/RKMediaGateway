@@ -43,6 +43,13 @@ typedef struct {
 int aac_encoder_init(AacEncoderCtx *ctx, const AacEncoderConfig *config);
 
 /**
+ * @brief 丢弃上一段 PCM 和编码历史，下一批输入将建立新的 PTS 基准。
+ * @param ctx 已初始化且由当前编码线程独占的 AAC 上下文。
+ * @return 0 表示成功，-1 表示重置失败。
+ */
+int aac_encoder_reset(AacEncoderCtx *ctx);
+
+/**
  * @brief 追加一批交错 S16LE PCM，并尝试输出一个 AAC 访问单元。
  * @details samples_per_channel 是每声道样本数。未被 FDK 消费的样本保存在上下文。
  *          只提交一次本批 PCM。若得到输出，可调用 aac_encoder_drain() 继续提取。

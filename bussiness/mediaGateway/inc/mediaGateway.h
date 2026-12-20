@@ -483,11 +483,23 @@ typedef struct {
 } MediaAdaptPacingApplyState;
 
 typedef struct {
+    MediaGatewaySceneState scene;
+    MediaGatewayNetworkState network;
+    int scene_fps;
+    int network_fps;
+    int queue_depth;
+    uint8_t fraction_lost;
+    uint32_t rtt_ms;
+    uint32_t jitter;
+    uint32_t jitter_ms;
+} MediaAdaptOutputReason; /* 最近一次成功融合所用的说明字段，供日志和调试命令格式化。 */
+
+typedef struct {
     int target_fps;               /* min(scene.max_fps, network.max_fps) 后的最终帧率。 */
     int pacing_rate_bps[MEDIA_GATEWAY_MAX_STREAMS]; /* 每路码流根据目标码率和网络状态计算出的 pacing rate。 */
     MediaAdaptPacingApplyState output_pacing[MEDIA_GATEWAY_MAX_OUTPUTS]; /* 每个输出通道的 pacing 下发节流状态。 */
     uint64_t last_decision_ts_us; /* 最近一次统一控制器决策时间。 */
-    char reason[192];             /* 最近一次统一控制器决策原因。 */
+    MediaAdaptOutputReason reason; /* 与决策时间一起发布的结构化原因。 */
 } MediaAdaptOutputState;
 
 typedef struct {
@@ -538,6 +550,7 @@ typedef struct {
     AudioEncoderManagerHandle *encoder_manager; /* 统一音频编码管理器。 */
     int encoder_ready;       /* 至少一个音频编码组是否已初始化成功。 */
     AudioEncoderRuntimeGroupId encoder_group_ids[MEDIA_GATEWAY_MAX_AUDIO_ENCODER_GROUPS]; /* 配置组下标到去重运行时编码组 ID 的映射；未创建的配置组为 AUDIO_ENCODER_INVALID_GROUP_ID。 */
+    uint8_t aac_reset_pending[MEDIA_GATEWAY_MAX_AUDIO_ENCODER_GROUPS]; /* 按运行时组记录 PCM 中断，仅由音频编码线程访问。 */
 } MediaGatewayAudioRuntime;
 
 /** @description: 单个协议输出通道及其视频、音频路由信息。 */
@@ -583,6 +596,8 @@ typedef struct {
     MediaGatewayMetricsRuntime metrics; /* 吞吐统计和 benchmark 状态。 */
     MediaGatewayPolicyRuntime policy;   /* 场景和网络自适应策略状态。 */
     int running;                        /* 主循环运行标志，只能通过原子访问接口读写。 */
+    int control_event_fd;               /* 主循环通知 fd，初始化后保持有效直到通知方全部退出。 */
+    int control_event_ready;            /* 通知 fd 是否已创建，兼容部分初始化后的清理。 */
     FILE *record_fp;                    /* 本地录像文件句柄。 */
 } MediaGatewayCtx;
 
@@ -609,6 +624,12 @@ int media_gateway_run(MediaGatewayCtx *ctx);
  * @note 供主循环、worker、调试线程和退出信号线程跨线程读取运行状态。
  */
 int media_gateway_is_running(const MediaGatewayCtx *ctx);
+
+/**
+ * @brief 唤醒网关主循环，使其读取已提交的控制命令结果或状态变更。
+ * @param ctx 已初始化且尚未释放的网关上下文。
+ */
+void media_gateway_notify_control(MediaGatewayCtx *ctx);
 
 /**
  * @description: 请求 gateway 主循环退出。

@@ -292,13 +292,14 @@ out:
             ret = -1;
         }
     }
-    if (gateway_ready)
-    {
-        media_gateway_deinit(&gateway);
-    }
+    /* 调试命令也能唤醒控制循环，先停止调试线程，再关闭网关通知 fd。 */
     if (shell_ready)
     {
         debug_command_server_deinit();
+    }
+    if (gateway_ready)
+    {
+        media_gateway_deinit(&gateway);
     }
     if (signal_mask_ready)
     {

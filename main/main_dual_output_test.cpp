@@ -55,10 +55,11 @@ int main() {
             debug_command_server_start();
         }
         int ret = media_gateway_run(&gateway);
-        media_gateway_deinit(&gateway);
+        /* 调试线程退出后才能释放网关的控制通知资源。 */
         if (shell_ready) {
             debug_command_server_deinit();
         }
+        media_gateway_deinit(&gateway);
         return ret;
     }
 }

@@ -1,13 +1,146 @@
+/**
+ * @file audioEncoderManager.cpp
+ * @brief 管理去重编码组的资源、PCM 适配及编码调用。
+ */
 #include "audioEncoderManager.h"
 
+#include "audioEncoderInternal.h"
 #include "logger.h"
 
+#include <functional>
 #include <new>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace rkmedia {
+namespace {
+
+/**
+ * @description: 归一化后的音频编码参数键。
+ *
+ * Key 只保存会影响编码器实例、PCM 输入选择或编码结果的字段，不包含配置名称、
+ * 输出协议等路由信息。
+ */
+struct AudioEncoderKey {
+    MediaCodecType codec;
+    int sample_rate;
+    int encoder_channels;
+    int max_samples_per_frame;
+    int capture_channel_index;
+    int bitrate;
+    AudioEncoderAacObjectType aac_object_type;
+    int complexity;
+    int enable_vbr;
+    int enable_fec;
+    int enable_dtx;
+    int packet_loss_percent;
+    AudioEncoderOpusApplication opus_application;
+    int max_packet_bytes;
+
+    AudioEncoderKey();
+    bool operator==(const AudioEncoderKey &other) const;
+};
+
+/** @description: AudioEncoderKey 的 unordered_map 哈希计算器。 */
+struct AudioEncoderKeyHash {
+    size_t operator()(const AudioEncoderKey &key) const;
+};
+
+void hashCombine(size_t *seed, int value)
+{
+    size_t value_hash = 0;
+
+    if (!seed)
+        return;
+    value_hash = std::hash<int>()(value);
+    *seed ^= value_hash + static_cast<size_t>(0x9e3779b9U) + (*seed << 6) + (*seed >> 2);
+}
+
+AudioEncoderKey::AudioEncoderKey()
+    : codec(MEDIA_CODEC_NONE),
+      sample_rate(0),
+      encoder_channels(0),
+      max_samples_per_frame(0),
+      capture_channel_index(0),
+      bitrate(0),
+      aac_object_type(AUDIO_ENCODER_AAC_OBJECT_TYPE_INVALID),
+      complexity(0),
+      enable_vbr(0),
+      enable_fec(0),
+      enable_dtx(0),
+      packet_loss_percent(0),
+      opus_application(AUDIO_ENCODER_OPUS_APPLICATION_INVALID),
+      max_packet_bytes(0)
+{
+}
+
+bool AudioEncoderKey::operator==(const AudioEncoderKey &other) const
+{
+    return codec == other.codec &&
+           sample_rate == other.sample_rate &&
+           encoder_channels == other.encoder_channels &&
+           max_samples_per_frame == other.max_samples_per_frame &&
+           capture_channel_index == other.capture_channel_index &&
+           bitrate == other.bitrate &&
+           aac_object_type == other.aac_object_type &&
+           complexity == other.complexity &&
+           enable_vbr == other.enable_vbr &&
+           enable_fec == other.enable_fec &&
+           enable_dtx == other.enable_dtx &&
+           packet_loss_percent == other.packet_loss_percent &&
+           opus_application == other.opus_application &&
+           max_packet_bytes == other.max_packet_bytes;
+}
+
+size_t AudioEncoderKeyHash::operator()(const AudioEncoderKey &key) const
+{
+    size_t seed = 0;
+
+    hashCombine(&seed, static_cast<int>(key.codec));
+    hashCombine(&seed, key.sample_rate);
+    hashCombine(&seed, key.encoder_channels);
+    hashCombine(&seed, key.max_samples_per_frame);
+    hashCombine(&seed, key.capture_channel_index);
+    hashCombine(&seed, key.bitrate);
+    hashCombine(&seed, static_cast<int>(key.aac_object_type));
+    hashCombine(&seed, key.complexity);
+    hashCombine(&seed, key.enable_vbr);
+    hashCombine(&seed, key.enable_fec);
+    hashCombine(&seed, key.enable_dtx);
+    hashCombine(&seed, key.packet_loss_percent);
+    hashCombine(&seed, static_cast<int>(key.opus_application));
+    hashCombine(&seed, key.max_packet_bytes);
+    return seed;
+}
+
+/** @brief 从已归一化的编码参数提取参与编码组去重的有效字段。 */
+AudioEncoderKey makeAudioEncoderKey(const AudioEncoderConfig &normalized)
+{
+    AudioEncoderKey result;
+
+    result.codec = normalized.codec;
+    result.sample_rate = normalized.sample_rate;
+    result.encoder_channels = normalized.encoder_channels;
+    result.max_samples_per_frame = normalized.max_samples_per_frame;
+    result.capture_channel_index = normalized.capture_channel_index;
+    if (normalized.codec == MEDIA_CODEC_AAC) {
+        result.bitrate = normalized.aac.bitrate;
+        result.aac_object_type = normalized.aac.object_type;
+    } else if (normalized.codec == MEDIA_CODEC_OPUS) {
+        result.bitrate = normalized.opus.bitrate;
+        result.complexity = normalized.opus.complexity;
+        result.enable_vbr = normalized.opus.enable_vbr;
+        result.enable_fec = normalized.opus.enable_fec;
+        result.enable_dtx = normalized.opus.enable_dtx;
+        result.packet_loss_percent = normalized.opus.packet_loss_percent;
+        result.opus_application = normalized.opus.application;
+        result.max_packet_bytes = normalized.opus.max_packet_bytes;
+    }
+    return result;
+}
+
+} // namespace
 
 /**
  * @description: Manager 私有实现，隐藏 STL 容器和编码器实例所有权。
@@ -16,17 +149,14 @@ class AudioEncoderManager::Impl {
 public:
     struct Group {
         AudioEncoderGroupId id;
-        AudioEncoderKey key;
         AudioEncoderConfig config;
         std::unique_ptr<AudioEncoder> encoder;
         std::vector<int16_t> pcm_buffer;
 
         Group(AudioEncoderGroupId group_id,
-              const AudioEncoderKey &group_key,
               const AudioEncoderConfig &group_config,
               std::unique_ptr<AudioEncoder> group_encoder)
             : id(group_id),
-              key(group_key),
               config(group_config),
               encoder(std::move(group_encoder)),
               pcm_buffer()
@@ -61,7 +191,6 @@ int AudioEncoderManager::registerGroup(const AudioEncoderConfig &config,
                                        AudioEncoderGroupRegistration *registration)
 {
     AudioEncoderConfig normalized;
-    AudioEncoderKey key;
     Impl::KeyToGroupMap::iterator existing = Impl::KeyToGroupMap::iterator();
     std::unique_ptr<AudioEncoder> encoder_instance;
     std::unique_ptr<Impl::Group> group;
@@ -83,10 +212,7 @@ int AudioEncoderManager::registerGroup(const AudioEncoderConfig &config,
         LOG_ERROR("AudioEncoderManager registerGroup failed: normalize codec=%d", config.codec);
         return -1;
     }
-    if (makeAudioEncoderKey(normalized, &key) != 0) {
-        LOG_ERROR("AudioEncoderManager registerGroup failed: make key codec=%d", normalized.codec);
-        return -1;
-    }
+    const AudioEncoderKey key = makeAudioEncoderKey(normalized);
 
     existing = impl_->key_to_group.find(key);
     if (existing != impl_->key_to_group.end()) {
@@ -111,7 +237,6 @@ int AudioEncoderManager::registerGroup(const AudioEncoderConfig &config,
 
     group_id = static_cast<AudioEncoderGroupId>(impl_->groups.size()) + 1;
     group.reset(new (std::nothrow) Impl::Group(group_id,
-                                               key,
                                                normalized,
                                                std::move(encoder_instance)));
     if (!group) {
@@ -392,6 +517,18 @@ int AudioEncoderManager::encode(AudioEncoderGroupId group_id,
     return 0;
 }
 
+int AudioEncoderManager::drain(AudioEncoderGroupId group_id, AudioEncoderOutput *output)
+{
+    AudioEncoder *instance = encoder(group_id);
+    return instance ? instance->drain(output) : -1;
+}
+
+int AudioEncoderManager::resetAfterGap(AudioEncoderGroupId group_id)
+{
+    AudioEncoder *instance = encoder(group_id);
+    return instance ? instance->resetAfterGap() : -1;
+}
+
 void AudioEncoderManager::clear()
 {
     if (!impl_)
@@ -401,198 +538,3 @@ void AudioEncoderManager::clear()
 }
 
 } // namespace rkmedia
-
-struct AudioEncoderManagerHandle {
-    rkmedia::AudioEncoderManager manager;
-};
-
-static rkmedia::AudioEncoderConfig make_cpp_config(const AudioEncoderParams *params)
-{
-    rkmedia::AudioEncoderConfig config;
-
-    if (!params)
-    {
-        LOG_ERROR("make_cpp_config failed: params is NULL");
-        return config;
-    }
-
-    config.codec = params->codec;
-    config.sample_rate = params->sample_rate;
-    config.encoder_channels = params->channels;
-    config.max_samples_per_frame = params->max_samples_per_frame;
-    config.capture_channel_index = params->input_channel;
-    /* codec 是联合体的判别字段，只读取当前编码格式对应的专用参数。 */
-    if (params->codec == MEDIA_CODEC_AAC) {
-        config.aac.bitrate = params->codec_params.aac.bitrate;
-        config.aac.object_type = params->codec_params.aac.object_type;
-    } else if (params->codec == MEDIA_CODEC_OPUS) {
-        config.opus.bitrate = params->codec_params.opus.bitrate;
-        config.opus.complexity = params->codec_params.opus.complexity;
-        config.opus.enable_vbr = params->codec_params.opus.enable_vbr;
-        config.opus.enable_fec = params->codec_params.opus.enable_fec;
-        config.opus.enable_dtx = params->codec_params.opus.enable_dtx;
-        config.opus.packet_loss_percent = params->codec_params.opus.packet_loss_percent;
-        config.opus.application = params->codec_params.opus.application;
-        config.opus.max_packet_bytes = params->codec_params.opus.max_packet_bytes;
-    }
-    return config;
-}
-
-static void fill_c_params(const rkmedia::AudioEncoderConfig &config,
-                          AudioEncoderParams *params)
-{
-    if (!params)
-        return;
-    params->codec = config.codec;
-    params->sample_rate = config.sample_rate;
-    params->channels = config.encoder_channels;
-    params->max_samples_per_frame = config.max_samples_per_frame;
-    params->input_channel = config.capture_channel_index;
-    /* 只回填当前编码格式真正生效的私有参数，避免调用方误读无关默认值。 */
-    if (config.codec == MEDIA_CODEC_AAC) {
-        params->codec_params.aac.bitrate = config.aac.bitrate;
-        params->codec_params.aac.object_type = config.aac.object_type;
-    } else if (config.codec == MEDIA_CODEC_OPUS) {
-        params->codec_params.opus.bitrate = config.opus.bitrate;
-        params->codec_params.opus.complexity = config.opus.complexity;
-        params->codec_params.opus.enable_vbr = config.opus.enable_vbr;
-        params->codec_params.opus.enable_fec = config.opus.enable_fec;
-        params->codec_params.opus.enable_dtx = config.opus.enable_dtx;
-        params->codec_params.opus.packet_loss_percent = config.opus.packet_loss_percent;
-        params->codec_params.opus.application = config.opus.application;
-        params->codec_params.opus.max_packet_bytes = config.opus.max_packet_bytes;
-    }
-}
-
-extern "C" int audio_encoder_manager_create(AudioEncoderManagerHandle **handle)
-{
-    AudioEncoderManagerHandle *created = NULL;
-
-    if (!handle) {
-        LOG_ERROR("audio_encoder_manager_create failed: handle is NULL");
-        return -1;
-    }
-    *handle = NULL;
-    created = new (std::nothrow) AudioEncoderManagerHandle();
-    if (!created) {
-        LOG_ERROR("audio_encoder_manager_create failed: allocate manager handle");
-        return -1;
-    }
-    *handle = created;
-    return 0;
-}
-
-extern "C" void audio_encoder_manager_destroy(AudioEncoderManagerHandle *handle)
-{
-    delete handle;
-}
-
-extern "C" int audio_encoder_manager_register(AudioEncoderManagerHandle *handle,
-                                                const AudioEncoderParams *params,
-                                                AudioEncoderRuntimeGroupId *group_id,
-                                                int *reused)
-{
-    rkmedia::AudioEncoderConfig config;
-    rkmedia::AudioEncoderGroupRegistration registration;
-
-    if (!handle || !params || !group_id || !reused) {
-        LOG_ERROR("audio_encoder_manager_register failed: handle=%p params=%p group_id=%p reused=%p",
-                  static_cast<void *>(handle),
-                  static_cast<const void *>(params),
-                  static_cast<void *>(group_id),
-                  static_cast<void *>(reused));
-        return -1;
-    }
-    *group_id = AUDIO_ENCODER_INVALID_GROUP_ID;
-    *reused = 0;
-    config = make_cpp_config(params);
-    if (handle->manager.registerGroup(config, &registration) != 0) {
-        LOG_ERROR("audio_encoder_manager_register failed: codec=%d rate=%d channels=%d",
-                  params->codec,
-                  params->sample_rate,
-                  params->channels);
-        return -1;
-    }
-    *group_id = registration.group_id;
-    *reused = registration.reused ? 1 : 0;
-    return 0;
-}
-
-extern "C" size_t audio_encoder_manager_group_count(const AudioEncoderManagerHandle *handle)
-{
-    if (!handle) {
-        LOG_ERROR("audio_encoder_manager_group_count failed: handle is NULL");
-        return 0;
-    }
-    return handle->manager.groupCount();
-}
-
-extern "C" int audio_encoder_manager_group_at(const AudioEncoderManagerHandle *handle,
-                                                size_t index,
-                                                AudioEncoderRuntimeGroupId *group_id,
-                                                AudioEncoderParams *params)
-{
-    const rkmedia::AudioEncoderConfig *config = NULL;
-    rkmedia::AudioEncoderGroupId cpp_group_id = rkmedia::kInvalidAudioEncoderGroupId;
-
-    if (!handle || !group_id || !params) {
-        LOG_ERROR("audio_encoder_manager_group_at failed: handle=%p index=%zu group_id=%p params=%p",
-                  static_cast<const void *>(handle),
-                  index,
-                  static_cast<void *>(group_id),
-                  static_cast<void *>(params));
-        return -1;
-    }
-    *group_id = AUDIO_ENCODER_INVALID_GROUP_ID;
-    *params = AudioEncoderParams();
-    if (handle->manager.groupAt(index, &cpp_group_id, &config) != 0 || !config) {
-        LOG_ERROR("audio_encoder_manager_group_at failed: lookup index=%zu", index);
-        return -1;
-    }
-    *group_id = cpp_group_id;
-    fill_c_params(*config, params);
-    return 0;
-}
-
-extern "C" int audio_encoder_manager_encode(AudioEncoderManagerHandle *handle,
-                                              AudioEncoderRuntimeGroupId group_id,
-                                              const AudioEncoderPcmInput *input,
-                                              AudioEncoderOutput *output)
-{
-    if (!handle || !input || !input->data || input->samples_per_channel <= 0 ||
-        input->sample_rate <= 0 || input->channels <= 0 || !output) {
-        LOG_ERROR("audio_encoder_manager_encode failed: handle=%p group_id=%llu input=%p pcm=%p samples=%d rate=%d channels=%d output=%p",
-                  static_cast<void *>(handle),
-                  static_cast<unsigned long long>(group_id),
-                  static_cast<const void *>(input),
-                  input ? static_cast<const void *>(input->data) : NULL,
-                  input ? input->samples_per_channel : 0,
-                  input ? input->sample_rate : 0,
-                  input ? input->channels : 0,
-                  static_cast<void *>(output));
-        return -1;
-    }
-    *output = AudioEncoderOutput();
-    if (handle->manager.encode(group_id, *input, output) != 0) {
-        LOG_ERROR("audio_encoder_manager_encode failed: group_id=%llu samples=%d pts=%llu",
-                  static_cast<unsigned long long>(group_id),
-                  input->samples_per_channel,
-                  static_cast<unsigned long long>(input->pts_us));
-        return -1;
-    }
-    return 0;
-}
-
-/** @description: 从指定编码组提取一个编码包，输出视图的有效期与 encode 相同。 */
-extern "C" int audio_encoder_manager_drain(AudioEncoderManagerHandle *handle,
-                                           AudioEncoderRuntimeGroupId group_id,
-                                           AudioEncoderOutput *output)
-{
-    if (!handle || !output) {
-        LOG_ERROR("audio_encoder_manager_drain failed: invalid handle or output");
-        return -1;
-    }
-    *output = AudioEncoderOutput();
-    rkmedia::AudioEncoder *encoder = handle->manager.encoder(group_id);
-    return encoder ? encoder->drain(output) : -1;
-}

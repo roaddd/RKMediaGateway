@@ -1,9 +1,17 @@
+/**
+ * @file audioEncoderManager.h
+ * @brief 编码组的 C++ 管理接口，包含注册、PCM 适配和编码操作。
+ */
 #ifndef __AUDIO_ENCODER_MANAGER_H__
 #define __AUDIO_ENCODER_MANAGER_H__
 
-#include "audioEncoderInternal.h"
+#include "audioEncoderConfig.h"
+
+#include <memory>
 
 namespace rkmedia {
+
+class AudioEncoder;
 
 typedef uint64_t AudioEncoderGroupId;
 
@@ -47,12 +55,6 @@ public:
     size_t groupCount() const;
 
     /**
-     * @description: 按运行期 ID 查询编码器实例，实例所有权仍属于管理器。
-     * @return 找到时返回编码器指针，否则返回 NULL 并打印错误日志。
-     */
-    AudioEncoder *encoder(AudioEncoderGroupId group_id);
-
-    /**
      * @description: 按运行期 ID 查询归一化后的编码配置。
      * @return 找到时返回配置指针，否则返回 NULL 并打印错误日志。
      */
@@ -71,10 +73,19 @@ public:
                const AudioEncoderPcmInput &input,
                AudioEncoderOutput *output);
 
+    /** @brief 从指定组提取完整码流，输出视图由对应编码器持有。 */
+    int drain(AudioEncoderGroupId group_id, AudioEncoderOutput *output);
+
+    /** @brief 在 PCM 输入间断后重置指定组，准备接收新的连续输入。 */
+    int resetAfterGap(AudioEncoderGroupId group_id);
+
     /** @description: 销毁全部去重编码组和底层编码器实例。 */
     void clear();
 
 private:
+    /** @brief 查找管理器持有的编码器，查询失败时返回 NULL。 */
+    AudioEncoder *encoder(AudioEncoderGroupId group_id);
+
     class Impl;
     std::unique_ptr<Impl> impl_;
 

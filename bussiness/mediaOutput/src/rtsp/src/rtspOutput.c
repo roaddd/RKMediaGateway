@@ -660,6 +660,23 @@ static int rtsp_output_get_audio_capabilities(const MediaOutput *output,
     return MEDIA_OK;
 }
 
+/**
+ * @brief 查询 RTSP 是否需要继续编码音频。
+ * @details AAC 在没有已进入 PLAY 的客户端时可以暂停。客户端数按流统计，
+ *          有播放会话时提前保留音频供给。其他编码维持原有行为。
+ */
+static int rtsp_output_needs_audio(const MediaOutput *output) {
+    const RtspOutputImpl *impl = (const RtspOutputImpl *)output->impl;
+
+    if (!impl)
+        return 0;
+    if (impl->config.audio_codec != MEDIA_CODEC_AAC)
+        return 1;
+
+    /* 查询失败时保守地继续供给音频，只有确认人数为 0 才暂停。 */
+    return impl->stream && rtspStreamGetClientCount(impl->stream) != 0;
+}
+
 /* 构建并初始化一个 RTSP output；返回 MEDIA_OK 或统一错误码。 */
 int media_output_setup_rtsp(MediaOutput *output, const MediaOutputRtspConfig *config) {
     static const MediaOutputVTable vtable = {
@@ -671,7 +688,7 @@ int media_output_setup_rtsp(MediaOutput *output, const MediaOutputRtspConfig *co
         rtsp_output_set_video_pacer,
         rtsp_output_get_video_pacer_stats,
         rtsp_output_get_audio_capabilities,
-        NULL
+        rtsp_output_needs_audio
     };
     MediaOutputChannelConfig output_config;
     RtspOutputImpl *impl;

@@ -889,28 +889,57 @@ static int media_gateway_fuse_runtime_policy_outputs(MediaGatewayCtx *ctx,
     }
 #endif
 
-    snprintf(state->output.reason,
-            sizeof(state->output.reason),
-            "scene=%s network=%s scene_fps=%d network_fps=%d queue=%d loss=%u rtt=%u jitter=%u jitter_ms=%u",
-            adaptive_scene_name(state->scene.state),
-            adaptive_network_name(state->aggregate_network.state),
-            state->scene.max_fps,
-            state->aggregate_network.max_fps,
-            state->aggregate_network.max_output_queue_depth,
-            state->aggregate_network.rtcp_fraction_lost,
-            state->aggregate_network.rtcp_rtt_ms,
-            state->aggregate_network.rtcp_jitter,
-            state->aggregate_network.rtcp_jitter_ms);
-
+    /* 只发布原始字段，调试命令和变化日志需要文字时再格式化。 */
+    pthread_mutex_lock(&ctx->metrics.lock);
+    state->output.reason = (MediaAdaptOutputReason) {
+        .scene = state->scene.state,
+        .network = state->aggregate_network.state,
+        .scene_fps = state->scene.max_fps,
+        .network_fps = state->aggregate_network.max_fps,
+        .queue_depth = state->aggregate_network.max_output_queue_depth,
+        .fraction_lost = state->aggregate_network.rtcp_fraction_lost,
+        .rtt_ms = state->aggregate_network.rtcp_rtt_ms,
+        .jitter = state->aggregate_network.rtcp_jitter,
+        .jitter_ms = state->aggregate_network.rtcp_jitter_ms,
+    };
     state->output.last_decision_ts_us = policy_now_us();
+    pthread_mutex_unlock(&ctx->metrics.lock);
     if (old_target_fps != state->output.target_fps)
     {
+        char reason[MEDIA_GATEWAY_ADAPTIVE_REASON_CAPACITY];
+        media_gateway_format_adaptive_reason(&state->output, reason, sizeof(reason));
         LOG_WARN("[ADAPTIVE_CONTROL] target_fps %d->%d %s",
                  old_target_fps,
                  state->output.target_fps,
-                 state->output.reason);
+                 reason);
     }
     return MEDIA_OK;
+}
+
+void media_gateway_format_adaptive_reason(const MediaAdaptOutputState *output,
+                                          char *reason,
+                                          size_t capacity)
+{
+    const MediaAdaptOutputReason *fields = NULL;
+
+    if (!reason || capacity == 0)
+        return;
+    reason[0] = '\0';
+    if (!output || output->last_decision_ts_us == 0)
+        return;
+
+    fields = &output->reason;
+    snprintf(reason, capacity,
+             "scene=%s network=%s scene_fps=%d network_fps=%d queue=%d loss=%u rtt=%u jitter=%u jitter_ms=%u",
+             adaptive_scene_name(fields->scene),
+             adaptive_network_name(fields->network),
+             fields->scene_fps,
+             fields->network_fps,
+             fields->queue_depth,
+             (unsigned int)fields->fraction_lost,
+             fields->rtt_ms,
+             fields->jitter,
+             fields->jitter_ms);
 }
 
 /**
@@ -1191,6 +1220,9 @@ out_update_scene:
  * 3. 统一融合两侧结果，生成最终帧率和编码运行参数；
  * 4. 具体硬件切换交给 gateway 主循环异步事务处理。
  */
+
+/* todo:调用 RTCP/输出队列反馈过程，得到网络侧帧率、码率，这个过程怎么规定呢，因为同一个编码器可以被不同的输出通道使用，
+同一个输出通道又可能有很多的客户端拉流或者其它操作 */
 void media_gateway_refresh_adaptive_policy_targets_if_due(MediaGatewayCtx *ctx)
 {
     MediaAdaptNetworkDecision network_decision;

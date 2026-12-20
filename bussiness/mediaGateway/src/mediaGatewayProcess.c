@@ -854,9 +854,13 @@ int media_gateway_process_audio_group(MediaGatewayCtx *ctx,
     }
     group_stats = &ctx->metrics.throughput.audio_groups[stats_index];
 
-    /* 当前批次由帧源正常释放。消费者出现后，后续实时批次会重新进入编码器。 */
+    /* 空载 PCM 由帧源释放。AAC 恢复前要丢弃旧缓存，以新的 PCM 时间为基准。 */
     if (!audio_encoder_group_needs_pcm(ctx, group_id))
+    {
+        if (group_stats->codec == MEDIA_CODEC_AAC)
+            ctx->audio.aac_reset_pending[stats_index] = 1;
         return 0;
+    }
 
     /*
      * 首轮 encode() 追加本批 PCM，后续 drain() 只处理已缓存的样本。
@@ -868,7 +872,17 @@ int media_gateway_process_audio_group(MediaGatewayCtx *ctx,
     {
         encode_start_us = media_gateway_get_now_us();
         if (new_input)
-            encode_ret = audio_encoder_manager_encode(ctx->audio.encoder_manager, group_id, &input, &output);
+        {
+            if (ctx->audio.aac_reset_pending[stats_index])
+            {
+                encode_ret = audio_encoder_manager_reset_after_gap(ctx->audio.encoder_manager, group_id);
+                /* 失败时保留待重置状态，本批 PCM 不进入编码器。 */
+                if (encode_ret == 0)
+                    ctx->audio.aac_reset_pending[stats_index] = 0;
+            }
+            if (encode_ret == 0)
+                encode_ret = audio_encoder_manager_encode(ctx->audio.encoder_manager, group_id, &input, &output);
+        }
         else
             encode_ret = audio_encoder_manager_drain(ctx->audio.encoder_manager, group_id, &output);
         encode_done_us = media_gateway_get_now_us();

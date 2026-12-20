@@ -166,6 +166,9 @@ int thread_message_queue_push_copy(ThreadMessageQueue *queue, const ThreadMessag
     queue->size++;
     pthread_cond_signal(&queue->cond);
     pthread_mutex_unlock(&queue->lock);
+    /* 消息提交后再通知，外部事件循环醒来即可从队列读取。 */
+    if (queue->notify_push)
+        queue->notify_push(queue->notify_push_data);
     return MEDIA_OK;
 }
 

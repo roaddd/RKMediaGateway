@@ -6,6 +6,7 @@
 #include "mediaGatewayDebug.h"
 #include "mediaGatewayConfigReport.h"
 #include "mediaGatewayCapabilityAdapter.h"
+#include "../../mediaGatewayPolicy.h"
 
 #include "logger.h"
 #include "debugCommandServer.h"
@@ -605,6 +606,7 @@ static int gateway_shell_set_fps(void *user_data, const char *input, char *outpu
         state->pending_fps = 0;
         state->pending_since_ts_us = 0;
         snprintf(state->reason, sizeof(state->reason), "%s", "manual override disabled");
+        media_gateway_notify_control(ctx);
         LOG_WARN("[DYNAMIC_FPS] manual override disabled by shell current=%d target=%d",
                  state->current_fps,
                  state->target_fps);
@@ -708,6 +710,7 @@ static int gateway_shell_set_fps(void *user_data, const char *input, char *outpu
     state->pending_fps = target_fps;
     state->pending_since_ts_us = 0;
     snprintf(state->reason, sizeof(state->reason), "manual shell target fps=%d", target_fps);
+    media_gateway_notify_control(ctx);
     LOG_WARN("[DYNAMIC_FPS] manual override target set by shell current=%d target=%d",
              state->current_fps,
              state->target_fps);
@@ -812,6 +815,7 @@ static int gateway_shell_set_bitrate(void *user_data, const char *input, char *o
         __atomic_store_n(&ctx->policy.adaptive.encode_params.manual_bitrate_pending[stream_idx],
                          1,
                          __ATOMIC_RELEASE);
+        media_gateway_notify_control(ctx);
         LOG_WARN("[VIDEO_CONTROL] manual bitrate override disabled by shell stream=%d", stream_idx);
         debug_command_reply_append(reply, &offset, "ret=%d\n", MEDIA_OK);
         debug_command_reply_append(reply, &offset, "stream=%d\nmanual_override=0\n", stream_idx);
@@ -845,6 +849,7 @@ static int gateway_shell_set_bitrate(void *user_data, const char *input, char *o
     __atomic_store_n(&ctx->policy.adaptive.encode_params.manual_bitrate_pending[stream_idx],
                      1,
                      __ATOMIC_RELEASE);
+    media_gateway_notify_control(ctx);
     LOG_WARN("[VIDEO_CONTROL] manual bitrate override set by shell stream=%d mbps=%.3f bitrate_bps=%d",
              stream_idx,
              bitrate_mbps,
@@ -938,6 +943,7 @@ static int gateway_shell_get_adapt(void *user_data, const char *input, char *out
     MediaLightFpsState light_state = {0};
     MediaVideoEncodeParams *params = NULL;
     MediaOutputStats output_stats = {0};
+    char reason[MEDIA_GATEWAY_ADAPTIVE_REASON_CAPACITY];
     char *reply = NULL;
     const char *stream_color = NULL;
     size_t offset = 0;
@@ -992,7 +998,8 @@ static int gateway_shell_get_adapt(void *user_data, const char *input, char *out
     gateway_debug_append_section(reply, &offset, GATEWAY_DEBUG_COLOR_MAGENTA, "FUSED_OUTPUT");
     debug_command_reply_append(reply, &offset, "output_target_fps=%d\n", state.output.target_fps);
     debug_command_reply_append(reply, &offset, "output_last_decision_ms=%" PRIu64 "\n", state.output.last_decision_ts_us / 1000ULL);
-    debug_command_reply_append(reply, &offset, "output_reason=%s\n", state.output.reason);
+    media_gateway_format_adaptive_reason(&state.output, reason, sizeof(reason));
+    debug_command_reply_append(reply, &offset, "output_reason=%s\n", reason);
 
     for (stream_idx = 0; stream_idx < ctx->config.video.stream_count &&
                          stream_idx < MEDIA_GATEWAY_MAX_STREAMS;

@@ -39,6 +39,8 @@ typedef struct {
     pthread_cond_t cond;     /* 新消息到达或队列停止时唤醒消费者。 */
     int running;             /* 是否允许继续收发消息。 */
     int initialized;         /* 同步资源是否初始化完成。 */
+    void (*notify_push)(void *user_data); /* 可选。启动生产者前设置，通知外部事件循环。 */
+    void *notify_push_data;              /* 通知回调的上下文。 */
 } ThreadMessageQueue;
 
 /**
