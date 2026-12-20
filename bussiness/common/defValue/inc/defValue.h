@@ -1,7 +1,7 @@
 #ifndef __DEF_VALUE_H__
 #define __DEF_VALUE_H__
 
-#include "ipcam.h"
+#include "ipcamConfig.h"
 
 #ifdef __cplusplus
 extern "C" {

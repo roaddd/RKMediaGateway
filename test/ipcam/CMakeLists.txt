@@ -11,17 +11,16 @@ enable_testing()
 add_executable(ipcam_config_test
     ipcam_config_test.cpp
     ${IPCAM_CONFIG_TEST_ROOT}/bussiness/common/defValue/src/defValue.cpp
-    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcam/src/ipcamConfig.c
-    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcam/src/ipcamWebRtcProfile.c
+    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcamConfig/src/ipcamConfig.c
+    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcamConfig/src/ipcamWebRtcProfile.c
     testLogger.c
 )
 set(IPCAM_CONFIG_TEST_INCLUDES
     ${IPCAM_CONFIG_TEST_ROOT}/bussiness/common
     ${IPCAM_CONFIG_TEST_ROOT}/bussiness/common/defValue/inc
     ${IPCAM_CONFIG_TEST_ROOT}/bussiness/common/threadMessageQueue/inc
-    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcam/inc
-    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcam/src
-    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcam/src/debug/inc
+    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcamConfig/inc
+    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcamConfig/src
     ${IPCAM_CONFIG_TEST_ROOT}/capability/inc
     ${IPCAM_CONFIG_TEST_ROOT}/thirdparty/mpp/inc
     ${IPCAM_CONFIG_TEST_ROOT}/thirdparty/logger/inc)
@@ -38,9 +37,9 @@ add_test(NAME ipcam_config_binding_regression
 add_executable(ipcam_config_report_test
     ipcam_config_report_test.cpp
     ${IPCAM_CONFIG_TEST_ROOT}/bussiness/common/defValue/src/defValue.cpp
-    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcam/src/ipcamConfig.c
-    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcam/src/ipcamWebRtcProfile.c
-    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcam/src/debug/src/ipcamConfigReport.c
+    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcamConfig/src/ipcamConfig.c
+    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcamConfig/src/ipcamWebRtcProfile.c
+    ${IPCAM_CONFIG_TEST_ROOT}/bussiness/ipcamConfig/src/ipcamConfigReport.c
     testLogger.c
 )
 target_include_directories(ipcam_config_report_test PRIVATE ${IPCAM_CONFIG_TEST_INCLUDES})

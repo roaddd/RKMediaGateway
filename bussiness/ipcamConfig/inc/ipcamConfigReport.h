@@ -6,7 +6,7 @@
 #define IPCAM_CONFIG_REPORT_H
 
 #include <stddef.h>
-#include "ipcam.h"
+#include "ipcamConfig.h"
 
 #ifdef __cplusplus
 extern "C" {

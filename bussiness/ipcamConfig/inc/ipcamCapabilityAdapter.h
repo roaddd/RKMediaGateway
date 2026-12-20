@@ -11,7 +11,7 @@
 #define IPCAM_CAPABILITY_ADAPTER_H
 
 #include "mediaCapability.h"
-#include "ipcam.h"
+#include "ipcamConfig.h"
 
 #ifdef __cplusplus
 extern "C" {

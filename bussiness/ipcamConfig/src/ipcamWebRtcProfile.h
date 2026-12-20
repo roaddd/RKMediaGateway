@@ -9,7 +9,7 @@
 #ifndef IPCAM_WEBRTC_PROFILE_H
 #define IPCAM_WEBRTC_PROFILE_H
 
-#include "ipcam.h"
+#include "ipcamConfig.h"
 
 /**
  * @description: 校验WebRTC视频档位配置，并解析当前档位对应的唯一编码流。
