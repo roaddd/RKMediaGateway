@@ -39,7 +39,7 @@ include_directories(${PROJECT_SOURCE_DIR}/bussiness/mediaOutput/src/webRTC/src/d
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/mediaOutput/src/webRTC/src/signaling)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/ispController/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/systemDebug/inc)
-include_directories(SYSTEM ${PROJECT_SOURCE_DIR}/thirdparty/logger/inc)
+include_directories(${PROJECT_SOURCE_DIR}/bussiness/logger/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/common)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/common/defValue/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/common/util/inc)
@@ -130,6 +130,7 @@ file(GLOB_RECURSE COMMUNICATION_CPP_SRC ${PROJECT_SOURCE_DIR}/communication/*.cp
 set(MEDIA_OUTPUT_SRC ${MEDIA_OUTPUT_C_SRC} ${MEDIA_OUTPUT_CPP_SRC} ${COMMUNICATION_CPP_SRC})
 file(GLOB ISP_CONTROLLER_SRC ${PROJECT_SOURCE_DIR}/bussiness/ispController/src/*.c)
 file(GLOB DEF_VALUE_SRC ${PROJECT_SOURCE_DIR}/bussiness/common/defValue/src/*.cpp)
+file(GLOB LOGGER_SRC ${PROJECT_SOURCE_DIR}/bussiness/logger/src/*.c)
 file(GLOB UTIL_SRC ${PROJECT_SOURCE_DIR}/bussiness/common/util/src/*.c)
 file(GLOB THREAD_MESSAGE_QUEUE_SRC ${PROJECT_SOURCE_DIR}/bussiness/common/threadMessageQueue/src/*.c)
 file(GLOB debug_command_SRC ${PROJECT_SOURCE_DIR}/bussiness/common/debugCommand/src/*.c)
@@ -392,6 +393,7 @@ set(IPCAM_CORE_SRC
     ${MEDIA_FRAME_SOURCE_SRC}
     ${ISP_CONTROLLER_SRC}
     ${DEF_VALUE_SRC}
+    ${LOGGER_SRC}
     ${UTIL_SRC}
     ${THREAD_MESSAGE_QUEUE_SRC}
     ${debug_command_SRC}
@@ -408,7 +410,7 @@ if(BUILD_TARGET STREQUAL "rk_ipcam" OR
     add_library(ipcam_core STATIC
         ${IPCAM_CORE_SRC}
     )
-    target_link_libraries(ipcam_core PUBLIC media_capability video_frame_rate rockchip_mpp rtsp_server eXosip2 osip2 osipparser2 ssl crypto logger pthread m)
+    target_link_libraries(ipcam_core PUBLIC media_capability video_frame_rate rockchip_mpp rtsp_server eXosip2 osip2 osipparser2 ssl crypto pthread m)
     target_enable_webrtc_output(ipcam_core)
     target_enable_opus_codec(ipcam_core)
     if(ENABLE_RKAIQ)
