@@ -1,8 +1,8 @@
-# RKMediaGateway 云端 WebRTC 服务部署指南
+# RK-IPC 云端 WebRTC 服务部署指南
 
 本文说明如何在 Ubuntu 22.04 云服务器上部署以下服务，并将 RK3568 设备接入云端：
 
-- RKMediaGateway 云端 WebSocket 信令服务器；
+- RK-IPC 云端 WebSocket 信令服务器；
 - Nginx WebSocket 反向代理；
 - coturn STUN/TURN 服务器；
 - RK3568 设备端程序、配置和私密凭据。
@@ -80,26 +80,26 @@ python -m venv .venv
 从本地仓库根目录上传完整的 `cloud` 目录。普通用户通常没有 `/opt` 的写权限，因此先上传到 `/tmp`：
 
 ```bash
-scp -r cloud ubuntu@203.0.113.10:/tmp/rkmgw-cloud
+scp -r cloud ubuntu@203.0.113.10:/tmp/ipcam-cloud
 ```
 
 如果 `scp` 被服务器策略关闭，可以使用 `sftp`：
 
 ```text
 sftp ubuntu@203.0.113.10
-sftp> put -r cloud /tmp/rkmgw-cloud
+sftp> put -r cloud /tmp/ipcam-cloud
 sftp> bye
 ```
 
 登录云服务器，确认 Python 包目录没有被压平：
 
 ```bash
-test -f /tmp/rkmgw-cloud/__init__.py
-test -f /tmp/rkmgw-cloud/signaling_server/__init__.py
-test -f /tmp/rkmgw-cloud/signaling_server/requirements.txt
+test -f /tmp/ipcam-cloud/__init__.py
+test -f /tmp/ipcam-cloud/signaling_server/__init__.py
+test -f /tmp/ipcam-cloud/signaling_server/requirements.txt
 ```
 
-最终目录必须是 `/opt/rkmgw/cloud/signaling_server`，而不是 `/opt/rkmgw/cloud` 下直接出现 `server.py` 和 `requirements.txt`。否则 `python -m cloud.signaling_server` 无法按预期加载包。
+最终目录必须是 `/opt/ipcam/cloud/signaling_server`，而不是 `/opt/ipcam/cloud` 下直接出现 `server.py` 和 `requirements.txt`。否则 `python -m cloud.signaling_server` 无法按预期加载包。
 
 ### 3.2 安装系统依赖和代码
 
@@ -108,27 +108,27 @@ sudo apt update
 sudo apt install -y python3-venv python3-pip nginx openssl
 
 sudo useradd --system \
-  --home /opt/rkmgw \
+  --home /opt/ipcam \
   --shell /usr/sbin/nologin \
-  rkmgw-signaling 2>/dev/null || true
+  ipcam-signaling 2>/dev/null || true
 
-sudo install -d -o rkmgw-signaling -g rkmgw-signaling -m 0755 \
-  /opt/rkmgw/cloud
-sudo cp -a /tmp/rkmgw-cloud/. /opt/rkmgw/cloud/
-sudo chown -R rkmgw-signaling:rkmgw-signaling /opt/rkmgw
+sudo install -d -o ipcam-signaling -g ipcam-signaling -m 0755 \
+  /opt/ipcam/cloud
+sudo cp -a /tmp/ipcam-cloud/. /opt/ipcam/cloud/
+sudo chown -R ipcam-signaling:ipcam-signaling /opt/ipcam
 ```
 
-复制命令末尾的 `/.` 表示复制 `rkmgw-cloud` 的内容，可避免额外产生一层 `cloud` 目录。首次部署前应确保 `/opt/rkmgw/cloud` 为空；后续完整升级应先备份旧版本，再替换整个目录，以免已删除的旧源码残留。
+复制命令末尾的 `/.` 表示复制 `ipcam-cloud` 的内容，可避免额外产生一层 `cloud` 目录。首次部署前应确保 `/opt/ipcam/cloud` 为空；后续完整升级应先备份旧版本，再替换整个目录，以免已删除的旧源码残留。
 
 创建虚拟环境并安装依赖：
 
 ```bash
-sudo -u rkmgw-signaling python3 -m venv /opt/rkmgw/.venv
-sudo -u rkmgw-signaling /opt/rkmgw/.venv/bin/python -m pip install \
-  -r /opt/rkmgw/cloud/signaling_server/requirements.txt
+sudo -u ipcam-signaling python3 -m venv /opt/ipcam/.venv
+sudo -u ipcam-signaling /opt/ipcam/.venv/bin/python -m pip install \
+  -r /opt/ipcam/cloud/signaling_server/requirements.txt
 
-cd /opt/rkmgw
-sudo -u rkmgw-signaling .venv/bin/python -m unittest \
+cd /opt/ipcam
+sudo -u ipcam-signaling .venv/bin/python -m unittest \
   discover -s cloud/signaling_server/tests -v
 ```
 
@@ -141,7 +141,7 @@ openssl rand -hex 32
 openssl rand -hex 32
 ```
 
-在仓库外创建 `/etc/rkmgw/signaling-auth.json`：
+在仓库外创建 `/etc/ipcam/signaling-auth.json`：
 
 ```json
 {
@@ -157,9 +157,9 @@ openssl rand -hex 32
 安装目录并限制权限：
 
 ```bash
-sudo install -d -o root -g rkmgw-signaling -m 0750 /etc/rkmgw
-sudo chown root:rkmgw-signaling /etc/rkmgw/signaling-auth.json
-sudo chmod 0640 /etc/rkmgw/signaling-auth.json
+sudo install -d -o root -g ipcam-signaling -m 0750 /etc/ipcam
+sudo chown root:ipcam-signaling /etc/ipcam/signaling-auth.json
+sudo chmod 0640 /etc/ipcam/signaling-auth.json
 ```
 
 `device_tokens` 将设备 ID 与设备凭据绑定；`browser_tokens` 将浏览器凭据与允许访问的设备列表绑定。两种 Token 不应相同，也不要提交到 Git、写入公开网页或复制到日志中。
@@ -168,23 +168,23 @@ sudo chmod 0640 /etc/rkmgw/signaling-auth.json
 
 ### 3.4 配置 systemd
 
-创建 `/etc/systemd/system/rkmgw-signaling.service`：
+创建 `/etc/systemd/system/ipcam-signaling.service`：
 
 ```ini
 [Unit]
-Description=RKMediaGateway WebRTC signaling server
+Description=RK-IPC WebRTC signaling server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=rkmgw-signaling
-Group=rkmgw-signaling
-WorkingDirectory=/opt/rkmgw
+User=ipcam-signaling
+Group=ipcam-signaling
+WorkingDirectory=/opt/ipcam
 Environment=PYTHONUNBUFFERED=1
-Environment=RKMGW_SIGNAL_AUTH_FILE=/etc/rkmgw/signaling-auth.json
-Environment=RKMGW_SIGNAL_PORT=8765
-ExecStart=/opt/rkmgw/.venv/bin/python -m cloud.signaling_server
+Environment=IPCAM_SIGNAL_AUTH_FILE=/etc/ipcam/signaling-auth.json
+Environment=IPCAM_SIGNAL_PORT=8765
+ExecStart=/opt/ipcam/.venv/bin/python -m cloud.signaling_server
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true
@@ -198,9 +198,9 @@ WantedBy=multi-user.target
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now rkmgw-signaling
-sudo systemctl status rkmgw-signaling --no-pager
-sudo journalctl -u rkmgw-signaling -n 100 --no-pager
+sudo systemctl enable --now ipcam-signaling
+sudo systemctl status ipcam-signaling --no-pager
+sudo journalctl -u ipcam-signaling -n 100 --no-pager
 sudo ss -lntp | grep ':8765'
 ```
 
@@ -211,9 +211,9 @@ sudo ss -lntp | grep ':8765'
 仓库中的 `nginx-ws-test.conf.example` 是临时联调配置。复制并编辑：
 
 ```bash
-sudo cp /opt/rkmgw/cloud/signaling_server/nginx-ws-test.conf.example \
-  /etc/nginx/sites-available/rkmgw-signaling-ws
-sudo editor /etc/nginx/sites-available/rkmgw-signaling-ws
+sudo cp /opt/ipcam/cloud/signaling_server/nginx-ws-test.conf.example \
+  /etc/nginx/sites-available/ipcam-signaling-ws
+sudo editor /etc/nginx/sites-available/ipcam-signaling-ws
 ```
 
 配置应保留以下关键内容：
@@ -250,8 +250,8 @@ server {
 启用配置并检查监听：
 
 ```bash
-sudo ln -sfn /etc/nginx/sites-available/rkmgw-signaling-ws \
-  /etc/nginx/sites-enabled/rkmgw-signaling-ws
+sudo ln -sfn /etc/nginx/sites-available/ipcam-signaling-ws \
+  /etc/nginx/sites-enabled/ipcam-signaling-ws
 sudo nginx -t
 sudo systemctl reload nginx
 sudo ss -lntp | grep ':18080'
@@ -321,7 +321,7 @@ max-port=65535
 
 fingerprint
 lt-cred-mech
-realm=rkmgw-turn
+realm=ipcam-turn
 userdb=/var/lib/turn/turndb
 stale-nonce
 
@@ -346,16 +346,16 @@ no-cli
 
 ```bash
 printf 'TURN password: '
-read -s RKMGW_TURN_PASSWORD
+read -s IPCAM_TURN_PASSWORD
 printf '\n'
 
 sudo turnadmin -a \
   -b /var/lib/turn/turndb \
   -u user \
-  -r rkmgw-turn \
-  -p "$RKMGW_TURN_PASSWORD"
+  -r ipcam-turn \
+  -p "$IPCAM_TURN_PASSWORD"
 
-unset RKMGW_TURN_PASSWORD
+unset IPCAM_TURN_PASSWORD
 sudo turnadmin -l -b /var/lib/turn/turndb
 ```
 
@@ -409,13 +409,13 @@ ICE candidate type=srflx ...
 
 ```bash
 printf 'TURN password: '
-read -s RKMGW_TURN_PASSWORD
+read -s IPCAM_TURN_PASSWORD
 printf '\n'
-export RKMGW_TURN_PASSWORD
+export IPCAM_TURN_PASSWORD
 
 ./webrtc_peerconnection_test turn 203.0.113.10 3478 user
 
-unset RKMGW_TURN_PASSWORD
+unset IPCAM_TURN_PASSWORD
 ```
 
 成功时应看到：
@@ -434,31 +434,31 @@ ICE candidate type=relay ...
 在安装了 RK3568 SDK 和交叉工具链的编译服务器上执行：
 
 ```bash
-cd /home/topeet/source_code/RKMediaGateway
+cd /home/topeet/source_code/RK-IPC
 ./build/build.sh all Release
 ```
 
 主要产物位于：
 
 ```text
-build/output/all_services
-build/output/rkmgw
+build/output/rk_ipcam
+build/output/ipcam
 build/output/webrtc_peerconnection_test
 ```
 
-`all_services` 是网关进程，`rkmgw` 是运行状态查询工具，`webrtc_peerconnection_test` 用于单独验证 STUN/TURN 候选。只更新网关时也可以将构建目标改为 `all_services`。
+`rk_ipcam` 是网关进程，`ipcam` 是运行状态查询工具，`webrtc_peerconnection_test` 用于单独验证 STUN/TURN 候选。只更新网关时也可以将构建目标改为 `rk_ipcam`。
 
 ### 5.2 安装程序和运行库
 
-建议使用产品目录 `/opt/rkmedia_gateway`，不要把正式部署固定在个人目录下：
+建议使用产品目录 `/opt/ipcam`，不要把正式部署固定在个人目录下：
 
 ```text
-/opt/rkmedia_gateway/
-├── all_services
-├── media_gateway.toml
+/opt/ipcam/
+├── rk_ipcam
+├── ipcam.toml
 └── lib/                         # 项目私有动态库，按实际需要放置
 
-/etc/rkmedia-gateway/secrets/
+/etc/ipcam/secrets/
 ├── webrtc_device.token
 └── turn_password
 ```
@@ -467,30 +467,30 @@ build/output/webrtc_peerconnection_test
 
 ```bash
 # 在提供 TFTP 的编译机或虚拟机上执行。
-cp build/output/all_services /home/tftptest/
-cp build/output/rkmgw /home/tftptest/
+cp build/output/rk_ipcam /home/tftptest/
+cp build/output/ipcam /home/tftptest/
 cp build/output/webrtc_peerconnection_test /home/tftptest/
-cp main/media_gateway.toml /home/tftptest/
+cp main/ipcam.toml /home/tftptest/
 ```
 
 设备端执行：
 
 ```bash
-mkdir -p /opt/rkmedia_gateway
-cd /opt/rkmedia_gateway
-tftp -gr all_services 192.168.1.2
-tftp -gr rkmgw 192.168.1.2
+mkdir -p /opt/ipcam
+cd /opt/ipcam
+tftp -gr rk_ipcam 192.168.1.2
+tftp -gr ipcam 192.168.1.2
 tftp -gr webrtc_peerconnection_test 192.168.1.2
-tftp -gr media_gateway.toml 192.168.1.2
-chmod 0755 all_services rkmgw webrtc_peerconnection_test
+tftp -gr ipcam.toml 192.168.1.2
+chmod 0755 rk_ipcam ipcam webrtc_peerconnection_test
 ```
 
 将示例中的 `192.168.1.2` 替换为实际 TFTP 服务器地址。TFTP 不加密，不要用它传输 Token 或 TURN 密码；私密文件应在设备本机创建。
 
-需要的 `.so` 文件（包括 ISP 依赖库）统一放在 `/opt/rkmedia_gateway/lib`，启动前设置：
+需要的 `.so` 文件（包括 ISP 依赖库）统一放在 `/opt/ipcam/lib`，启动前设置：
 
 ```bash
-export LD_LIBRARY_PATH=/opt/rkmedia_gateway/lib:${LD_LIBRARY_PATH:-}
+export LD_LIBRARY_PATH=/opt/ipcam/lib:${LD_LIBRARY_PATH:-}
 ```
 
 文档仅使用不含个人信息的示例部署路径；请先按该布局部署运行库，或将示例替换为实际产品路径。
@@ -500,36 +500,36 @@ export LD_LIBRARY_PATH=/opt/rkmedia_gateway/lib:${LD_LIBRARY_PATH:-}
 设备 Token 必须与云端 `device_tokens` 中 `rk3568-001` 对应的值完全一致；TURN 密码必须与 `turnadmin` 创建的用户密码一致。
 
 ```bash
-install -d -m 0700 /etc/rkmedia-gateway/secrets
+install -d -m 0700 /etc/ipcam/secrets
 umask 077
 
 printf 'Device token: '
-read -s RKMGW_DEVICE_TOKEN
+read -s IPCAM_DEVICE_TOKEN
 printf '\n'
-printf '%s\n' "$RKMGW_DEVICE_TOKEN" \
-  > /etc/rkmedia-gateway/secrets/webrtc_device.token
-unset RKMGW_DEVICE_TOKEN
+printf '%s\n' "$IPCAM_DEVICE_TOKEN" \
+  > /etc/ipcam/secrets/webrtc_device.token
+unset IPCAM_DEVICE_TOKEN
 
 printf 'TURN password: '
-read -s RKMGW_TURN_PASSWORD
+read -s IPCAM_TURN_PASSWORD
 printf '\n'
-printf '%s\n' "$RKMGW_TURN_PASSWORD" \
-  > /etc/rkmedia-gateway/secrets/turn_password
-unset RKMGW_TURN_PASSWORD
+printf '%s\n' "$IPCAM_TURN_PASSWORD" \
+  > /etc/ipcam/secrets/turn_password
+unset IPCAM_TURN_PASSWORD
 
-chmod 0600 /etc/rkmedia-gateway/secrets/webrtc_device.token
-chmod 0600 /etc/rkmedia-gateway/secrets/turn_password
+chmod 0600 /etc/ipcam/secrets/webrtc_device.token
+chmod 0600 /etc/ipcam/secrets/turn_password
 ```
 
 ### 5.4 配置设备
 
-在 `media_gateway.toml` 中配置共享的云端信令和 ICE 参数：
+在 `ipcam.toml` 中配置共享的云端信令和 ICE 参数：
 
 ```toml
 [webrtc.cloud]
 url = "ws://203.0.113.10:18080/device"
 device_id = "rk3568-001"
-token_file = "/etc/rkmedia-gateway/secrets/webrtc_device.token"
+token_file = "/etc/ipcam/secrets/webrtc_device.token"
 
 [webrtc.ice]
 stun_host = "203.0.113.10"
@@ -537,7 +537,7 @@ stun_port = 3478
 turn_host = "203.0.113.10"
 turn_port = 3478
 turn_username = "user"
-turn_password_file = "/etc/rkmedia-gateway/secrets/turn_password"
+turn_password_file = "/etc/ipcam/secrets/turn_password"
 relay_only = false
 ```
 
@@ -561,23 +561,23 @@ stream_id = "main"
 先以前台方式启动，便于发现动态库或配置错误：
 
 ```bash
-cd /opt/rkmedia_gateway
-export LD_LIBRARY_PATH=/opt/rkmedia_gateway/lib:${LD_LIBRARY_PATH:-}
-./all_services /opt/rkmedia_gateway/media_gateway.toml
+cd /opt/ipcam
+export LD_LIBRARY_PATH=/opt/ipcam/lib:${LD_LIBRARY_PATH:-}
+./rk_ipcam /opt/ipcam/ipcam.toml
 ```
 
 在另一个终端检查：
 
 ```bash
-tail -f /tmp/rkmedia_gateway.log
-./rkmgw getStatus
-./rkmgw getWebRTC
+tail -f /tmp/ipcam.log
+./ipcamctl getStatus
+./ipcamctl getWebRTC
 ```
 
 同时在云服务器检查：
 
 ```bash
-sudo journalctl -u rkmgw-signaling -f
+sudo journalctl -u ipcam-signaling -f
 sudo journalctl -u coturn -f
 ```
 
@@ -585,19 +585,19 @@ sudo journalctl -u coturn -f
 
 ### 5.6 可选：设备 systemd 服务
 
-手工联调稳定后，可以创建 `/etc/systemd/system/rkmedia-gateway.service`：
+手工联调稳定后，可以创建 `/etc/systemd/system/ipcam.service`：
 
 ```ini
 [Unit]
-Description=RKMediaGateway service
+Description=RK-IPC service
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/rkmedia_gateway
-Environment=LD_LIBRARY_PATH=/opt/rkmedia_gateway/lib
-ExecStart=/opt/rkmedia_gateway/all_services /opt/rkmedia_gateway/media_gateway.toml
+WorkingDirectory=/opt/ipcam
+Environment=LD_LIBRARY_PATH=/opt/ipcam/lib
+ExecStart=/opt/ipcam/rk_ipcam /opt/ipcam/ipcam.toml
 Restart=on-failure
 RestartSec=2
 
@@ -609,9 +609,9 @@ WantedBy=multi-user.target
 
 ```bash
 systemctl daemon-reload
-systemctl enable --now rkmedia-gateway
-systemctl status rkmedia-gateway --no-pager
-journalctl -u rkmedia-gateway -f
+systemctl enable --now ipcam
+systemctl status ipcam --no-pager
+journalctl -u ipcam -f
 ```
 
 ## 6. 浏览器端到端验证
@@ -646,7 +646,7 @@ python3 -m http.server --bind 127.0.0.1 8081
 
 ## 7. 更新服务器代码
 
-不要直接用普通用户覆盖 `/opt/rkmgw`。更新单个文件时先上传到 `/tmp`：
+不要直接用普通用户覆盖 `/opt/ipcam`。更新单个文件时先上传到 `/tmp`：
 
 ```bash
 scp cloud/signaling_server/server.py \
@@ -656,16 +656,16 @@ scp cloud/signaling_server/server.py \
 在云服务器安装、测试并重启：
 
 ```bash
-sudo install -o rkmgw-signaling -g rkmgw-signaling -m 0644 \
-  /tmp/server.py /opt/rkmgw/cloud/signaling_server/server.py
+sudo install -o ipcam-signaling -g ipcam-signaling -m 0644 \
+  /tmp/server.py /opt/ipcam/cloud/signaling_server/server.py
 
-cd /opt/rkmgw
-sudo -u rkmgw-signaling .venv/bin/python -m unittest \
+cd /opt/ipcam
+sudo -u ipcam-signaling .venv/bin/python -m unittest \
   discover -s cloud/signaling_server/tests -v
 
-sudo systemctl restart rkmgw-signaling
-sudo systemctl status rkmgw-signaling --no-pager
-sudo journalctl -u rkmgw-signaling -n 100 --no-pager
+sudo systemctl restart ipcam-signaling
+sudo systemctl status ipcam-signaling --no-pager
+sudo journalctl -u ipcam-signaling -n 100 --no-pager
 ```
 
 涉及多个文件时，应上传完整 `cloud` 目录并按第 3.1～3.2 节重新安装，避免服务器上形成不一致的代码版本。
@@ -675,12 +675,12 @@ sudo journalctl -u rkmgw-signaling -n 100 --no-pager
 ### 8.1 信令服务无法启动
 
 ```bash
-sudo systemctl status rkmgw-signaling --no-pager
-sudo journalctl -u rkmgw-signaling -n 200 --no-pager
-sudo -u rkmgw-signaling test -r /etc/rkmgw/signaling-auth.json
+sudo systemctl status ipcam-signaling --no-pager
+sudo journalctl -u ipcam-signaling -n 200 --no-pager
+sudo -u ipcam-signaling test -r /etc/ipcam/signaling-auth.json
 ```
 
-重点检查 Python 包目录是否为 `/opt/rkmgw/cloud/signaling_server`、鉴权 JSON 是否有效以及运行用户是否有读取权限。
+重点检查 Python 包目录是否为 `/opt/ipcam/cloud/signaling_server`、鉴权 JSON 是否有效以及运行用户是否有读取权限。
 
 ### 8.2 浏览器或设备连接一分钟后离线
 
@@ -688,7 +688,7 @@ sudo -u rkmgw-signaling test -r /etc/rkmgw/signaling-auth.json
 
 ```bash
 sudo nginx -T | grep -n -A15 -B3 'location /device'
-sudo journalctl -u rkmgw-signaling -f
+sudo journalctl -u ipcam-signaling -f
 sudo tail -f /var/log/nginx/error.log
 ```
 

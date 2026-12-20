@@ -9,7 +9,7 @@ if [ -z "$program" ] || [ ! -x "$program" ]; then
     echo '[ERROR] provide an executable audio_processing_replay_test path' >&2
     exit 1
 fi
-workspace=$(mktemp -d "${TMPDIR:-/tmp}/rkmgw-apm-replay.XXXXXX")
+workspace=$(mktemp -d "${TMPDIR:-/tmp}/ipcam-apm-replay.XXXXXX")
 
 # 仅清理本脚本明确创建的文件，绝不递归删除用户目录或使用宽泛通配符。
 cleanup()

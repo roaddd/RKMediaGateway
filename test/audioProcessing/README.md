@@ -143,11 +143,11 @@ md5sum /srv/tftp/rkmgw-audio-processing-stage2.tar
 
 ### 6.2 开发板执行
 
-文档统一使用不含个人信息的示例测试目录 `/opt/rkmedia_gateway/test`。请先将文件部署到该目录；这里只调整文档，不会自动迁移设备上的现有文件。
+文档统一使用不含个人信息的示例测试目录 `/opt/ipcam/test`。请先将文件部署到该目录；这里只调整文档，不会自动迁移设备上的现有文件。
 
 ```sh
-mkdir -p /opt/rkmedia_gateway/test
-cd /opt/rkmedia_gateway/test
+mkdir -p /opt/ipcam/test
+cd /opt/ipcam/test
 mkdir -p audio-processing-stage2
 cd audio-processing-stage2
 tftp -g -r rkmgw-audio-processing-stage2.tar 192.168.1.2

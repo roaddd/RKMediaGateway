@@ -31,7 +31,7 @@ python3 test/rtsp/rtsp_e2e_benchmark.py \
 - `STREAM_MAIN_RTSP_IMMEDIATE_SPS_PPS_ON_NEW_CLIENT`
 - `STREAM_SUB_RTSP_IMMEDIATE_SPS_PPS_ON_NEW_CLIENT`
 
-请直接写在配置文件：`RKMediaGateway/main/media_gateway.toml`
+请直接写在配置文件：`RKMediaGateway/main/ipcam.toml`
 
 取值：
 

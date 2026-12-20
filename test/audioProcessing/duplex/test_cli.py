@@ -217,7 +217,7 @@ class CommandLineContract(unittest.TestCase):
         """无效设备不是成功测试；保留 result 和部分实验文件以便排障。"""
         with tempfile.TemporaryDirectory() as directory:
             output = pathlib.Path(directory) / "failed-result"
-            result = subprocess.run([PROGRAM, "--mode", "capture", "--capture-device", "rkmgw_nonexistent_pcm",
+            result = subprocess.run([PROGRAM, "--mode", "capture", "--capture-device", "ipcam_nonexistent_pcm",
                                      "--output-dir", str(output), "--duration", "1"],
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.assertNotEqual(result.returncode, 0)
