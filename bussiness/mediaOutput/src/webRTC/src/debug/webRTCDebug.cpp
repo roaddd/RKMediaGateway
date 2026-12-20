@@ -609,7 +609,7 @@ static void debug_print_pli_test_table(char *reply,
 
 /*
  * getWebRTC shell 命令处理函数。
- * 调用时机：用户执行 rkmgw getWebRTC 时由 debugCommandServer 调用，函数只读取快照并格式化文本。
+ * 调用时机：用户执行 ipcamctl getWebRTC 时由 debugCommandServer 调用，函数只读取快照并格式化文本。
  */
 static int debug_handle_get_webrtc(void *user_data, const char *input, char *output)
 {

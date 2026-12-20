@@ -2,7 +2,7 @@
  * @file debugCommandServer.h
  * @brief 进程内 shell 命令注册和 Unix Domain Socket 命令服务接口。
  *
- * 业务模块通过 regDebugCmd 注册命令处理函数，外部 rkmgw 客户端通过本地
+ * 业务模块通过 regDebugCmd 注册命令处理函数，外部 ipcamctl 客户端通过本地
  * Unix Domain Socket 发送命令并获取文本结果。该模块只负责命令分发，
  * 不关心业务状态含义。
  */
@@ -18,7 +18,7 @@
 extern "C" {
 #endif
 
-#define debug_command_DEFAULT_SOCKET_PATH "/tmp/rkmedia_gateway_shell.sock"
+#define debug_command_DEFAULT_SOCKET_PATH "/tmp/ipcam_shell.sock"
 #define debug_command_MAX_REPLY_SIZE 32768
 
 /**

@@ -442,7 +442,7 @@ static void set_stream_defaults(const char *prefix,
     set_value_int((p + "RTMP_VIDEO_FPS").c_str(), fps);
     set_value_int((p + "RTMP_VIDEO_BITRATE").c_str(), bitrate);
     set_value((p + "RTMP_VIDEO_CODEC_NAME").c_str(), "H264");
-    set_value((p + "RTMP_ENCODER_NAME").c_str(), "RKMediaGateway");
+    set_value((p + "RTMP_ENCODER_NAME").c_str(), "RK-IPC");
     set_value((p + "RTMP_AUDIO_ENCODER_GROUP").c_str(), "");
 
     set_value((p + "GB28181_NAME").c_str(), is_main ? "gb28181-main" : "gb28181-sub");
@@ -463,10 +463,10 @@ static void set_stream_defaults(const char *prefix,
     set_value_int((p + "GB28181_REGISTER_RETRY_INTERVAL").c_str(), 5);
     set_value((p + "GB28181_DEVICE_NAME").c_str(), "RK3568 Camera");
     set_value((p + "GB28181_MANUFACTURER").c_str(), "Topeet");
-    set_value((p + "GB28181_MODEL").c_str(), "RKMediaGateway");
+    set_value((p + "GB28181_MODEL").c_str(), "RK-IPC");
     set_value((p + "GB28181_FIRMWARE").c_str(), "1.0.0");
     set_value((p + "GB28181_CHANNEL_ID").c_str(), "34020000001320000001");
-    set_value((p + "GB28181_USER_AGENT").c_str(), "RKMediaGateway-GB28181/1.0");
+    set_value((p + "GB28181_USER_AGENT").c_str(), "RK-IPC-GB28181/1.0");
     set_value_int((p + "GB28181_QUEUE_CAPACITY").c_str(), 64);
     set_value((p + "GB28181_AUDIO_ENCODER_GROUP").c_str(), "");
 
@@ -514,10 +514,10 @@ static void load_defaults(void) {
     g_values.clear();
     g_audio_encoder_group_names.clear();
 
-    set_value_int("GATEWAY_ENABLE_RTSP", 1);
-    set_value_int("GATEWAY_ENABLE_RTMP", 0);
-    set_value_int("GATEWAY_ENABLE_GB28181", 1);
-    set_value_int("GATEWAY_ENABLE_WEBRTC", 0);
+    set_value_int("DEVICE_ENABLE_RTSP", 1);
+    set_value_int("DEVICE_ENABLE_RTMP", 0);
+    set_value_int("DEVICE_ENABLE_GB28181", 1);
+    set_value_int("DEVICE_ENABLE_WEBRTC", 0);
     set_value("WEBRTC_CLOUD_URL", "");
     set_value("WEBRTC_CLOUD_DEVICE_ID", "");
     set_value("WEBRTC_CLOUD_TOKEN_FILE", "");
@@ -531,29 +531,29 @@ static void load_defaults(void) {
     set_value_int("WEBRTC_VIDEO_ACTIVE_PROFILE", IPCAM_WEBRTC_QUALITY_SMOOTH);
     set_value("WEBRTC_VIDEO_SMOOTH_STREAM", "sub");
     set_value("WEBRTC_VIDEO_HD_STREAM", "main");
-    set_value_int("GATEWAY_FPS", 30);
-    set_value_int("GATEWAY_BITRATE", 2 * 1024 * 1024);
-    set_value_int("GATEWAY_GOP", 30);
-    set_value_int("GATEWAY_RC_MODE", MPP_ENC_RC_MODE_CBR);
-    set_value_int("GATEWAY_H264_PROFILE", 100);
-    set_value_int("GATEWAY_H264_LEVEL", 40);
-    set_value_int("GATEWAY_H264_CABAC_EN", 1);
-    set_value_int("GATEWAY_QP_INIT", 30);
-    set_value_int("GATEWAY_QP_MIN", 22);
-    set_value_int("GATEWAY_QP_MAX", 44);
-    set_value_int("GATEWAY_QP_MIN_I", 20);
-    set_value_int("GATEWAY_QP_MAX_I", 40);
-    set_value_int("GATEWAY_QP_MAX_STEP", 8);
-    set_value_int("GATEWAY_LOW_LATENCY_MODE", 1);
-    set_value_int("GATEWAY_STATS_INTERVAL_SEC", 1);
-    set_value_int("GATEWAY_CAPTURE_RETRY_MS", 5);
-    set_value_int("GATEWAY_MAX_CONSECUTIVE_FAILURES", 30);
-    set_value("GATEWAY_RECORD_FILE_PATH", "");
-    set_value_int("GATEWAY_RECORD_FLUSH_INTERVAL_FRAMES", 30);
-    set_value("GATEWAY_CONFIG_FILE_PATH", "media_gateway.toml");
-    set_value_int("GATEWAY_BENCH_ENABLE", 0);
-    set_value_int("GATEWAY_BENCH_SAMPLE_EVERY", 1);
-    set_value_int("GATEWAY_BENCH_PRINT_INTERVAL_SEC", 1);
+    set_value_int("DEVICE_FPS", 30);
+    set_value_int("DEVICE_BITRATE", 2 * 1024 * 1024);
+    set_value_int("DEVICE_GOP", 30);
+    set_value_int("DEVICE_RC_MODE", MPP_ENC_RC_MODE_CBR);
+    set_value_int("DEVICE_H264_PROFILE", 100);
+    set_value_int("DEVICE_H264_LEVEL", 40);
+    set_value_int("DEVICE_H264_CABAC_EN", 1);
+    set_value_int("DEVICE_QP_INIT", 30);
+    set_value_int("DEVICE_QP_MIN", 22);
+    set_value_int("DEVICE_QP_MAX", 44);
+    set_value_int("DEVICE_QP_MIN_I", 20);
+    set_value_int("DEVICE_QP_MAX_I", 40);
+    set_value_int("DEVICE_QP_MAX_STEP", 8);
+    set_value_int("DEVICE_LOW_LATENCY_MODE", 1);
+    set_value_int("DEVICE_STATS_INTERVAL_SEC", 1);
+    set_value_int("DEVICE_CAPTURE_RETRY_MS", 5);
+    set_value_int("DEVICE_MAX_CONSECUTIVE_FAILURES", 30);
+    set_value("DEVICE_RECORD_FILE_PATH", "");
+    set_value_int("DEVICE_RECORD_FLUSH_INTERVAL_FRAMES", 30);
+    set_value("DEVICE_CONFIG_FILE_PATH", "ipcam.toml");
+    set_value_int("DEVICE_BENCH_ENABLE", 0);
+    set_value_int("DEVICE_BENCH_SAMPLE_EVERY", 1);
+    set_value_int("DEVICE_BENCH_PRINT_INTERVAL_SEC", 1);
     set_value_int("LOG_LEVEL", 1);
     set_value_int("DYNAMIC_FPS_ENABLE", 0);
     set_value_int("DYNAMIC_FPS_NORMAL_FPS", 30);
@@ -570,8 +570,8 @@ static void load_defaults(void) {
     set_value("DYNAMIC_FPS_LOW_LIGHT_MIN_ANALOG_GAIN", "4.0");
     set_value("DYNAMIC_FPS_LOW_LIGHT_MAX_MEAN_LUMA", "42");
     set_value_int("DYNAMIC_FPS_AE_SCENE_CONFIRM_MS", 3000);
-    set_value_int("GATEWAY_CAPTURE_SOURCE_COUNT", 2);
-    set_value_int("GATEWAY_STREAM_COUNT", 2);
+    set_value_int("DEVICE_CAPTURE_SOURCE_COUNT", 2);
+    set_value_int("DEVICE_STREAM_COUNT", 2);
 
     set_value_int("ISP_ENABLE", 0);
     set_value("ISP_SENSOR_NAME", "");
@@ -663,7 +663,7 @@ static void load_defaults(void) {
     set_value_int("RTMP_VIDEO_FPS", 30);
     set_value_int("RTMP_VIDEO_BITRATE", 2 * 1024 * 1024);
     set_value("RTMP_VIDEO_CODEC_NAME", "H264");
-    set_value("RTMP_ENCODER_NAME", "RKMediaGateway");
+    set_value("RTMP_ENCODER_NAME", "RK-IPC");
 
     set_value("GB28181_NAME", "gb28181");
     set_value("GB28181_SERVER_IP", "192.168.1.1");
@@ -683,10 +683,10 @@ static void load_defaults(void) {
     set_value_int("GB28181_REGISTER_RETRY_INTERVAL", 5);
     set_value("GB28181_DEVICE_NAME", "RK3568 Camera");
     set_value("GB28181_MANUFACTURER", "Topeet");
-    set_value("GB28181_MODEL", "RKMediaGateway");
+    set_value("GB28181_MODEL", "RK-IPC");
     set_value("GB28181_FIRMWARE", "1.0.0");
     set_value("GB28181_CHANNEL_ID", "34020000001320000001");
-    set_value("GB28181_USER_AGENT", "RKMediaGateway-GB28181/1.0");
+    set_value("GB28181_USER_AGENT", "RK-IPC-GB28181/1.0");
     set_value_int("GB28181_QUEUE_CAPACITY", 64);
 }
 
@@ -959,7 +959,7 @@ int def_value_init(const char *config_path) {
     }
     if (load_toml_values(config_path) != 0)
         return -1;
-    set_value("GATEWAY_CONFIG_FILE_PATH", config_path);
+    set_value("DEVICE_CONFIG_FILE_PATH", config_path);
     return 0;
 }
 
@@ -969,33 +969,33 @@ void def_value_get_ipcam_config(IpCamConfig *config) {
     }
 
     *config = IpCamConfig();
-    config->output.switches.enable_rtsp = value_int("GATEWAY_ENABLE_RTSP");
-    config->output.switches.enable_rtmp = value_int("GATEWAY_ENABLE_RTMP");
-    config->output.switches.enable_gb28181 = value_int("GATEWAY_ENABLE_GB28181");
-    config->output.switches.enable_webrtc = value_int("GATEWAY_ENABLE_WEBRTC");
-    config->video.encode.fps = value_int("GATEWAY_FPS");
-    config->video.encode.bitrate = value_int("GATEWAY_BITRATE");
-    config->video.encode.gop = value_int("GATEWAY_GOP");
-    config->video.encode.rc_mode = value_int("GATEWAY_RC_MODE");
-    config->video.encode.h264_profile = value_int("GATEWAY_H264_PROFILE");
-    config->video.encode.h264_level = value_int("GATEWAY_H264_LEVEL");
-    config->video.encode.h264_cabac_en = value_int("GATEWAY_H264_CABAC_EN");
-    config->video.encode.qp_init = value_int("GATEWAY_QP_INIT");
-    config->video.encode.qp_min = value_int("GATEWAY_QP_MIN");
-    config->video.encode.qp_max = value_int("GATEWAY_QP_MAX");
-    config->video.encode.qp_min_i = value_int("GATEWAY_QP_MIN_I");
-    config->video.encode.qp_max_i = value_int("GATEWAY_QP_MAX_I");
-    config->video.encode.qp_max_step = value_int("GATEWAY_QP_MAX_STEP");
-    config->system.runtime.low_latency_mode = value_int("GATEWAY_LOW_LATENCY_MODE");
-    config->system.runtime.stats_interval_sec = value_int("GATEWAY_STATS_INTERVAL_SEC");
-    config->system.runtime.capture_retry_ms = value_int("GATEWAY_CAPTURE_RETRY_MS");
-    config->system.runtime.max_consecutive_failures = value_int("GATEWAY_MAX_CONSECUTIVE_FAILURES");
-    config->system.record.file_path = value_string("GATEWAY_RECORD_FILE_PATH");
-    config->system.record.flush_interval_frames = value_int("GATEWAY_RECORD_FLUSH_INTERVAL_FRAMES");
-    config->system.runtime.config_file_path = value_string("GATEWAY_CONFIG_FILE_PATH");
-    config->system.bench.enabled = value_int("GATEWAY_BENCH_ENABLE");
-    config->system.bench.sample_every = value_int("GATEWAY_BENCH_SAMPLE_EVERY");
-    config->system.bench.print_interval_sec = value_int("GATEWAY_BENCH_PRINT_INTERVAL_SEC");
+    config->output.switches.enable_rtsp = value_int("DEVICE_ENABLE_RTSP");
+    config->output.switches.enable_rtmp = value_int("DEVICE_ENABLE_RTMP");
+    config->output.switches.enable_gb28181 = value_int("DEVICE_ENABLE_GB28181");
+    config->output.switches.enable_webrtc = value_int("DEVICE_ENABLE_WEBRTC");
+    config->video.encode.fps = value_int("DEVICE_FPS");
+    config->video.encode.bitrate = value_int("DEVICE_BITRATE");
+    config->video.encode.gop = value_int("DEVICE_GOP");
+    config->video.encode.rc_mode = value_int("DEVICE_RC_MODE");
+    config->video.encode.h264_profile = value_int("DEVICE_H264_PROFILE");
+    config->video.encode.h264_level = value_int("DEVICE_H264_LEVEL");
+    config->video.encode.h264_cabac_en = value_int("DEVICE_H264_CABAC_EN");
+    config->video.encode.qp_init = value_int("DEVICE_QP_INIT");
+    config->video.encode.qp_min = value_int("DEVICE_QP_MIN");
+    config->video.encode.qp_max = value_int("DEVICE_QP_MAX");
+    config->video.encode.qp_min_i = value_int("DEVICE_QP_MIN_I");
+    config->video.encode.qp_max_i = value_int("DEVICE_QP_MAX_I");
+    config->video.encode.qp_max_step = value_int("DEVICE_QP_MAX_STEP");
+    config->system.runtime.low_latency_mode = value_int("DEVICE_LOW_LATENCY_MODE");
+    config->system.runtime.stats_interval_sec = value_int("DEVICE_STATS_INTERVAL_SEC");
+    config->system.runtime.capture_retry_ms = value_int("DEVICE_CAPTURE_RETRY_MS");
+    config->system.runtime.max_consecutive_failures = value_int("DEVICE_MAX_CONSECUTIVE_FAILURES");
+    config->system.record.file_path = value_string("DEVICE_RECORD_FILE_PATH");
+    config->system.record.flush_interval_frames = value_int("DEVICE_RECORD_FLUSH_INTERVAL_FRAMES");
+    config->system.runtime.config_file_path = value_string("DEVICE_CONFIG_FILE_PATH");
+    config->system.bench.enabled = value_int("DEVICE_BENCH_ENABLE");
+    config->system.bench.sample_every = value_int("DEVICE_BENCH_SAMPLE_EVERY");
+    config->system.bench.print_interval_sec = value_int("DEVICE_BENCH_PRINT_INTERVAL_SEC");
     config->system.log.level = value_int("LOG_LEVEL");
     config->policy.light_fps.enabled = value_int("DYNAMIC_FPS_ENABLE");
     config->policy.light_fps.targets.normal_fps = value_int("DYNAMIC_FPS_NORMAL_FPS");
@@ -1012,8 +1012,8 @@ void def_value_get_ipcam_config(IpCamConfig *config) {
     config->policy.light_fps.ae.low_light_min_exposure_ratio = value_float("DYNAMIC_FPS_LOW_LIGHT_MIN_EXPOSURE_RATIO");
     config->policy.light_fps.ae.low_light_min_analog_gain = value_float("DYNAMIC_FPS_LOW_LIGHT_MIN_ANALOG_GAIN");
     config->policy.light_fps.ae.low_light_max_mean_luma = value_float("DYNAMIC_FPS_LOW_LIGHT_MAX_MEAN_LUMA");
-    config->input.capture_source_count = value_int("GATEWAY_CAPTURE_SOURCE_COUNT");
-    config->video.stream_count = value_int("GATEWAY_STREAM_COUNT");
+    config->input.capture_source_count = value_int("DEVICE_CAPTURE_SOURCE_COUNT");
+    config->video.stream_count = value_int("DEVICE_STREAM_COUNT");
 
     fill_capture_source(&config->input.capture_sources[0], "CAPTURE_MAIN_");
     fill_capture_source(&config->input.capture_sources[1], "CAPTURE_SUB_");

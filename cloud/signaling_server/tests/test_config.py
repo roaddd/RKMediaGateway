@@ -20,7 +20,7 @@ class ConfigTest(unittest.TestCase):
                 "device_tokens": {"rk3568-001": "device-secret"},
                 "browser_tokens": {"browser-secret": ["rk3568-001"]},
             }), encoding="utf-8")
-            with patch.dict(os.environ, {"RKMGW_SIGNAL_PORT": "9876"}):
+            with patch.dict(os.environ, {"IPCAM_SIGNAL_PORT": "9876"}):
                 settings = load_settings(str(path))
             self.assertEqual(settings.host, "127.0.0.1")
             self.assertEqual(settings.port, 9876)

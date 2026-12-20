@@ -469,7 +469,7 @@ static int rtmp_send_on_metadata(RtmpOutputImpl *impl) {
     p = amf_write_named_number(p, "videocodecid", 7.0);
     p = amf_write_named_bool(p, "hasVideo", 1);
     p = amf_write_named_bool(p, "hasAudio", impl->config.audio_enabled ? 1 : 0);
-    p = amf_write_named_string(p, "encoder", impl->config.encoder_name ? impl->config.encoder_name : "RKMediaGateway");
+    p = amf_write_named_string(p, "encoder", impl->config.encoder_name ? impl->config.encoder_name : "RK-IPC");
     p = amf_write_named_string(p, "videocodecname", impl->config.video_codec_name ? impl->config.video_codec_name : "H264");
     p = amf_write_object_end(p);
 
@@ -968,7 +968,7 @@ int media_output_setup_rtmp(MediaOutput *output, const MediaOutputRtmpConfig *co
         impl->config.video_codec_name = "H264";
     }
     if (!impl->config.encoder_name) {
-        impl->config.encoder_name = "RKMediaGateway";
+        impl->config.encoder_name = "RK-IPC";
     }
 
     memset(&output_config, 0, sizeof(output_config));

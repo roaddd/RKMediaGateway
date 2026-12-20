@@ -57,10 +57,10 @@ static void fill_default_config(MediaOutputGb28181Config *dst, const MediaOutput
     if (dst->register_retry_interval_sec <= 0) dst->register_retry_interval_sec = 5;
     dst->device_name = safe_str(dst->device_name, "RK3568 Camera");
     dst->manufacturer = safe_str(dst->manufacturer, "Topeet");
-    dst->model = safe_str(dst->model, "RKMediaGateway");
+    dst->model = safe_str(dst->model, "RK-IPC");
     dst->firmware = safe_str(dst->firmware, "1.0.0");
     dst->channel_id = safe_str(dst->channel_id, dst->device_id);
-    dst->user_agent = safe_str(dst->user_agent, "RKMediaGateway-GB28181/1.0");
+    dst->user_agent = safe_str(dst->user_agent, "RK-IPC-GB28181/1.0");
 }
 
 /*

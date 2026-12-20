@@ -1,8 +1,8 @@
 /** @file duplexOptions.h
  * @brief 独立录放工具的配置与预检；不依赖 APM、ALSA 或网关配置。
  */
-#ifndef RKMGW_DUPLEX_OPTIONS_H
-#define RKMGW_DUPLEX_OPTIONS_H
+#ifndef IPCAM_DUPLEX_OPTIONS_H
+#define IPCAM_DUPLEX_OPTIONS_H
 
 #include "commonDef.h"
 #include <cstdint>

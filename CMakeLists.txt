@@ -11,8 +11,8 @@ if(NOT DEFINED BUILD_TARGET)
 endif()
 
 # Keep the required runtime configuration next to generated executables.
-configure_file(${PROJECT_SOURCE_DIR}/main/media_gateway.toml
-               ${CMAKE_BINARY_DIR}/media_gateway.toml COPYONLY)
+configure_file(${PROJECT_SOURCE_DIR}/main/ipcam.toml
+               ${CMAKE_BINARY_DIR}/ipcam.toml COPYONLY)
 
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/v4l2Capture/inc)
 include_directories(${PROJECT_SOURCE_DIR}/capability/inc)

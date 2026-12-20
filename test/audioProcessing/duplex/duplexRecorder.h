@@ -1,8 +1,8 @@
 /** @file duplexRecorder.h
  * @brief 有界异步录音落盘，避免逐 period 文件写入阻塞音频所属线程。
  */
-#ifndef RKMGW_DUPLEX_RECORDER_H
-#define RKMGW_DUPLEX_RECORDER_H
+#ifndef IPCAM_DUPLEX_RECORDER_H
+#define IPCAM_DUPLEX_RECORDER_H
 
 #include "duplexOptions.h"
 #include "audioPlayback.h"

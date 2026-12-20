@@ -39,7 +39,7 @@ void printUsage(const char *program)
               << "  " << program << "\n"
               << "  " << program << " stun <server> [port]\n"
               << "  " << program << " turn <server> <port> <username>\n"
-              << "TURN mode requires RKMGW_TURN_PASSWORD in the environment.\n";
+              << "TURN mode requires IPCAM_TURN_PASSWORD in the environment.\n";
 }
 
 /** @description: 将端口字符串严格解析为 1～65535。 */
@@ -187,9 +187,9 @@ int main(int argc, char **argv)
          * 避免把密码写入命令行、ICE URI、测试输出或异常日志。
          */
         if (options.mode == TestMode::Turn) {
-            turnPassword = std::getenv("RKMGW_TURN_PASSWORD");
+            turnPassword = std::getenv("IPCAM_TURN_PASSWORD");
             if (!turnPassword || turnPassword[0] == '\0') {
-                std::cerr << "[FAIL] RKMGW_TURN_PASSWORD is not set" << std::endl;
+                std::cerr << "[FAIL] IPCAM_TURN_PASSWORD is not set" << std::endl;
                 return 1;
             }
             config.iceServers.emplace_back(options.server, options.port,

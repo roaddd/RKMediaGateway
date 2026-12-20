@@ -374,7 +374,7 @@ static void fill_default_stream(IpCamStreamConfig *dst,
         dst->rtsp.queue_capacity = 32;
     dst->rtmp.name = safe_str(dst->rtmp.name, (stream_idx == 0) ? "rtmp-main" : "rtmp-sub");
     dst->rtmp.video_codec_name = safe_str(dst->rtmp.video_codec_name, "H264");
-    dst->rtmp.encoder_name = safe_str(dst->rtmp.encoder_name, "RKMediaGateway");
+    dst->rtmp.encoder_name = safe_str(dst->rtmp.encoder_name, "RK-IPC");
     if (dst->rtmp.queue_capacity <= 0)
         dst->rtmp.queue_capacity = 64;
     if (dst->rtmp.reconnect_interval_ms <= 0)
@@ -414,10 +414,10 @@ static void fill_default_stream(IpCamStreamConfig *dst,
         dst->gb28181.register_retry_interval_sec = 5;
     dst->gb28181.device_name = safe_str(dst->gb28181.device_name, "RK3568 Camera");
     dst->gb28181.manufacturer = safe_str(dst->gb28181.manufacturer, "Topeet");
-    dst->gb28181.model = safe_str(dst->gb28181.model, "RKMediaGateway");
+    dst->gb28181.model = safe_str(dst->gb28181.model, "RK-IPC");
     dst->gb28181.firmware = safe_str(dst->gb28181.firmware, "1.0.0");
     dst->gb28181.channel_id = safe_str(dst->gb28181.channel_id, dst->gb28181.device_id);
-    dst->gb28181.user_agent = safe_str(dst->gb28181.user_agent, "RKMediaGateway-GB28181/1.0");
+    dst->gb28181.user_agent = safe_str(dst->gb28181.user_agent, "RK-IPC-GB28181/1.0");
     if (dst->gb28181.queue_capacity <= 0)
         dst->gb28181.queue_capacity = 64;
 

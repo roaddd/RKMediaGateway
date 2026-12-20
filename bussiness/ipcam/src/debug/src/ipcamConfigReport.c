@@ -202,7 +202,7 @@ static void ipcam_debug_append_gb28181_config_compact(ConfigReportWriter *writer
  */
 static void config_report_ipcam(ConfigReportWriter *writer, const IpCamConfig *cfg)
 {
-    config_report_section(writer, "GATEWAY");
+    config_report_section(writer, "DEVICE");
     config_report_append(writer, "  source=in_memory_config (hardware parameters: getEncoder; runtime: getStatus)\n");
     config_report_append(writer, "  capture_sources=%d streams=%d stats_interval_sec=%d log_level=%d\n",
                          cfg->input.capture_source_count, cfg->video.stream_count,

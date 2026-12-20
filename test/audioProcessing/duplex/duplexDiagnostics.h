@@ -1,8 +1,8 @@
 /** @file duplexDiagnostics.h
  * @brief 诊断文件格式及采样映射，隔离于录放和算法；只由已有写盘线程执行IO。
  */
-#ifndef RKMGW_DUPLEX_DIAGNOSTICS_H
-#define RKMGW_DUPLEX_DIAGNOSTICS_H
+#ifndef IPCAM_DUPLEX_DIAGNOSTICS_H
+#define IPCAM_DUPLEX_DIAGNOSTICS_H
 #include "commonDef.h"
 #include <cstdint>
 #include <cstdio>

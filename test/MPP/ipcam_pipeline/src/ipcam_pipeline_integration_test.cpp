@@ -164,7 +164,7 @@ int main(int argc, char **argv)
     IpCamConfig config = {0};
     IpCamPipelineTestRuntime runtime = {0};
     pthread_t run_thread = {0};
-    const char *config_path = "media_gateway.toml";
+    const char *config_path = "ipcam.toml";
     const char *fps_mode = "fixed";
     int duration_sec = 30;
     int adaptive_fps_enabled = 0;

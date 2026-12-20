@@ -1,15 +1,15 @@
 /**
- * @file rkmgw.c
- * @brief RKMediaGateway 本地调试命令客户端。
+ * @file ipcamctl.c
+ * @brief RK-IPC 本地调试命令客户端。
  *
  * 该程序模拟普通 Linux 命令的使用方式，例如：
- *   rkmgw help
- *   rkmgw getStatus
- *   rkmgw getFps
- *   rkmgw getIsp
+ *   ipcamctl help
+ *   ipcamctl getStatus
+ *   ipcamctl getFps
+ *   ipcamctl getIsp
  *
  * 客户端只负责把命令行参数拼成一条文本命令，通过 Unix Domain Socket
- * 发送给正在运行的 RKMediaGateway 进程，再把服务端返回的文本结果打印到终端。
+ * 发送给正在运行的 RK-IPC 进程，再把服务端返回的文本结果打印到终端。
  */
 
 #include "debugCommandServer.h"
@@ -22,8 +22,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define RKMGW_COMMAND_LINE_SIZE 512
-#define RKMGW_REPLY_CHUNK_SIZE 1024
+#define IPCAMCTL_COMMAND_LINE_SIZE 512
+#define IPCAMCTL_REPLY_CHUNK_SIZE 1024
 
 /**
  * @brief 打印客户端使用说明。
@@ -32,7 +32,7 @@ static void print_usage(const char *program)
 {
     const char *name = NULL;
 
-    name = program ? program : "rkmgw";
+    name = program ? program : "ipcamctl";
     fprintf(stderr, "usage: %s <command> [args...]\n", name);
     fprintf(stderr, "example: %s help\n", name);
     fprintf(stderr, "example: %s getStatus\n", name);
@@ -94,7 +94,7 @@ static int build_command_line(int argc, char **argv, char *line, size_t line_siz
 }
 
 /**
- * @brief 连接 RKMediaGateway 调试命令服务端。
+ * @brief 连接 RK-IPC 调试命令服务端。
  */
 static int connect_shell_server(void)
 {
@@ -166,7 +166,7 @@ static int write_all(int fd, const char *data, size_t data_len)
  */
 static int send_command_and_print_reply(int fd, const char *line)
 {
-    char reply[RKMGW_REPLY_CHUNK_SIZE] = {0};
+    char reply[IPCAMCTL_REPLY_CHUNK_SIZE] = {0};
     size_t line_len = 0;
     ssize_t io_ret = 0;
     int result = 0;
@@ -199,17 +199,17 @@ static int send_command_and_print_reply(int fd, const char *line)
 }
 
 /**
- * @brief rkmgw 客户端入口。
+ * @brief ipcamctl 客户端入口。
  */
 int main(int argc, char **argv)
 {
-    char command_line[RKMGW_COMMAND_LINE_SIZE] = {0};
+    char command_line[IPCAMCTL_COMMAND_LINE_SIZE] = {0};
     int fd = -1;
     int ret = 0;
 
     if (build_command_line(argc, argv, command_line, sizeof(command_line)) != 0)
     {
-        print_usage(argv ? argv[0] : "rkmgw");
+        print_usage(argv ? argv[0] : "ipcamctl");
         return EXIT_FAILURE;
     }
 

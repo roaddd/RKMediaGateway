@@ -194,7 +194,7 @@ int main(int argc, char **argv)
     sigset_t exit_signal_set;
     sigset_t previous_signal_set;
     pthread_t signal_thread = {};
-    const char *config_path = (argc > 1 && argv[1] && argv[1][0] != '\0') ? argv[1] : "media_gateway.toml";
+    const char *config_path = (argc > 1 && argv[1] && argv[1][0] != '\0') ? argv[1] : "ipcam.toml";
     int shell_ready = 0;
     int ipcam_ready = 0;
     int signal_mask_ready = 0;

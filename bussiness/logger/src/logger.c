@@ -15,7 +15,7 @@
 #define LOG_COLOR_WARN  "\033[33m"
 #define LOG_COLOR_ERROR "\033[31m"
 #define LOG_COLOR_RESET "\033[0m"
-#define DEFAULT_LOG_FILE_PATH "/tmp/rkmedia_gateway.log"
+#define DEFAULT_LOG_FILE_PATH "/tmp/ipcam.log"
 
 /**
  * TODO:串口波特率115200时，实际吞吐大约只有11 KB/s，如果每帧打印 [BENCH_FRAME]、[PATH_LATENCY]、编码耗时、队列信息等，一行几百字节，30fps 很容易超过串口吞吐。
@@ -73,7 +73,7 @@ static const char *log_level_color(LogLevel level) {
 
 /*
  * 默认把日志写入文件，避免大量日志直接打到串口导致业务线程阻塞。
- * 可通过 RKMGW_LOG_FILE 指定路径；未指定时写入 /tmp/rkmedia_gateway.log。
+ * 可通过 IPCAM_LOG_FILE 指定路径；未指定时写入 /tmp/ipcam.log。
  */
 static FILE *log_output_stream_locked(void) {
     const char *path;
@@ -86,7 +86,7 @@ static FILE *log_output_stream_locked(void) {
         return stderr;
     }
 
-    path = getenv("RKMGW_LOG_FILE");
+    path = getenv("IPCAM_LOG_FILE");
     if (!path || path[0] == '\0') {
         path = DEFAULT_LOG_FILE_PATH;
     }
@@ -106,9 +106,9 @@ static FILE *log_output_stream_locked(void) {
     /*
      * 进程里仍有 printf、fprintf(stderr, ...) 以及其它模块的日志库会直接写标准输出/错误。
      * 默认一并重定向到日志文件，避免这些输出继续打到串口。
-     * 如需临时保留终端输出，可设置 RKMGW_LOG_REDIRECT_STDIO=0。
+     * 如需临时保留终端输出，可设置 IPCAM_LOG_REDIRECT_STDIO=0。
      */
-    redirect_stdio = getenv("RKMGW_LOG_REDIRECT_STDIO");
+    redirect_stdio = getenv("IPCAM_LOG_REDIRECT_STDIO");
     if (!redirect_stdio || strcmp(redirect_stdio, "0") != 0) {
         fflush(stdout);
         fflush(stderr);

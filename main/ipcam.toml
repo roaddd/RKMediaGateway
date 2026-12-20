@@ -1,4 +1,4 @@
-﻿# RKMediaGateway TOML configuration
+﻿# RK-IPC TOML configuration
 # Values are grouped by subsystem; integers retain the existing enum meanings.
 
 # =============================================================================
@@ -10,7 +10,7 @@
 url = "ws://XXX:18080/device"
 device_id = "rk3568-001"
 # 只填写设备凭据文件路径，真实 Token 不写入本文件或 Git。
-token_file = "/etc/rkmedia-gateway/secrets/webrtc_device.token"
+token_file = "/etc/ipcam/secrets/webrtc_device.token"
 
 [webrtc.ice]
 # 云端模式按需填写；地址和端口不包含 stun:/turn: 前缀。
@@ -19,7 +19,7 @@ stun_port = 3478
 turn_host = "XXX"
 turn_port = 3478
 turn_username = "user"
-turn_password_file = "/etc/rkmedia-gateway/secrets/turn_password"
+turn_password_file = "/etc/ipcam/secrets/turn_password"
 # 仅用于验证 TURN 路径；开启时必须配置 TURN。
 relay_only = false
 
@@ -33,44 +33,44 @@ hd_stream = "main"
 # =============================================================================
 # 网关基础、输出开关与视频编码默认参数
 # =============================================================================
-[gateway]
+[device]
 
 # 网关公共配置
-# GATEWAY_LOW_LATENCY_MODE: 是否启用低延迟模式，1 表示减少编码和输出缓存。
+# DEVICE_LOW_LATENCY_MODE: 是否启用低延迟模式，1 表示减少编码和输出缓存。
 low_latency_mode = 1
 
-# GATEWAY_STATS_INTERVAL_SEC: 运行统计日志打印周期，单位秒。
+# DEVICE_STATS_INTERVAL_SEC: 运行统计日志打印周期，单位秒。
 stats_interval_sec = 5
 
-# GATEWAY_CAPTURE_RETRY_MS: 视频采集失败后的重试间隔，单位毫秒。
+# DEVICE_CAPTURE_RETRY_MS: 视频采集失败后的重试间隔，单位毫秒。
 capture_retry_ms = 5
 
-# GATEWAY_MAX_CONSECUTIVE_FAILURES: 视频采集连续失败达到该次数后认为采集源异常。
+# DEVICE_MAX_CONSECUTIVE_FAILURES: 视频采集连续失败达到该次数后认为采集源异常。
 max_consecutive_failures = 30
 
-# GATEWAY_RECORD_FILE_PATH: 本地录像文件路径，留空表示不录像。
+# DEVICE_RECORD_FILE_PATH: 本地录像文件路径，留空表示不录像。
 record_file_path = ""
 
-# GATEWAY_RECORD_FLUSH_INTERVAL_FRAMES: 本地录像每写入多少帧执行一次 flush。
+# DEVICE_RECORD_FLUSH_INTERVAL_FRAMES: 本地录像每写入多少帧执行一次 flush。
 record_flush_interval_frames = 30
 
-# GATEWAY_CONFIG_FILE_PATH: 配置文件路径，用于加载配置和日志展示。
-config_file_path = "media_gateway.toml"
+# DEVICE_CONFIG_FILE_PATH: 配置文件路径，用于加载配置和日志展示。
+config_file_path = "ipcam.toml"
 
 # 性能测试埋点配置
-# GATEWAY_BENCH_ENABLE:
+# DEVICE_BENCH_ENABLE:
 #   0 关闭 [BENCH] 性能日志；1 开启采集、编码、推流入队分段耗时统计。
-# GATEWAY_BENCH_SAMPLE_EVERY:
+# DEVICE_BENCH_SAMPLE_EVERY:
 #   每隔多少个采集帧打印一条 [BENCH_FRAME] 逐帧日志。排查性能瓶颈时设为 1，即每帧打印。
-# GATEWAY_BENCH_PRINT_INTERVAL_SEC:
+# DEVICE_BENCH_PRINT_INTERVAL_SEC:
 #   [BENCH_SUMMARY] 汇总日志打印周期，单位秒；不影响逐帧 [BENCH_FRAME] 日志。
-# GATEWAY_BENCH_ENABLE: 是否开启性能埋点日志。
+# DEVICE_BENCH_ENABLE: 是否开启性能埋点日志。
 bench_enable = 1
 
-# GATEWAY_BENCH_SAMPLE_EVERY: 逐帧性能日志采样间隔。
+# DEVICE_BENCH_SAMPLE_EVERY: 逐帧性能日志采样间隔。
 bench_sample_every = 30
 
-# GATEWAY_BENCH_PRINT_INTERVAL_SEC: 性能汇总日志打印周期，单位秒。
+# DEVICE_BENCH_PRINT_INTERVAL_SEC: 性能汇总日志打印周期，单位秒。
 bench_print_interval_sec = 5
 
 # 采集源
@@ -78,62 +78,62 @@ bench_print_interval_sec = 5
 #   CAPTURE_MAIN_* 通常绑定 rkisp main_path，例如 /dev/video0，推荐 1920x1080。
 #   CAPTURE_SUB_*  通常绑定 rkisp self_path，例如 /dev/video1，推荐 1280x720。
 # STREAM_*_SOURCE_INDEX 用于把码流绑定到采集源：0=main_path，1=self_path。
-# GATEWAY_CAPTURE_SOURCE_COUNT: 采集源数量。
+# DEVICE_CAPTURE_SOURCE_COUNT: 采集源数量。
 capture_source_count = 2
 
-# GATEWAY_STREAM_COUNT: 视频码流数量。
+# DEVICE_STREAM_COUNT: 视频码流数量。
 stream_count = 2
 
 # 网关级默认输出及视频编码参数
-# GATEWAY_ENABLE_RTSP: 是否启用 RTSP 输出。
+# DEVICE_ENABLE_RTSP: 是否启用 RTSP 输出。
 enable_rtsp = 1
 
-# GATEWAY_ENABLE_RTMP: 是否启用 RTMP 输出。
+# DEVICE_ENABLE_RTMP: 是否启用 RTMP 输出。
 enable_rtmp = 0
 
-# GATEWAY_ENABLE_GB28181: 是否启用 GB28181 输出。
+# DEVICE_ENABLE_GB28181: 是否启用 GB28181 输出。
 enable_gb28181 = 1
 
-# GATEWAY_ENABLE_WEBRTC: 是否启用 WebRTC 浏览器输出。
+# DEVICE_ENABLE_WEBRTC: 是否启用 WebRTC 浏览器输出。
 enable_webrtc = 1
 
-# GATEWAY_FPS: 帧率。
+# DEVICE_FPS: 帧率。
 fps = 30
 
-# GATEWAY_BITRATE: 码率，单位 bit/s。
+# DEVICE_BITRATE: 码率，单位 bit/s。
 bitrate = 2097152
 
-# GATEWAY_GOP: GOP 长度。
+# DEVICE_GOP: GOP 长度。
 gop = 30
 
-# GATEWAY_RC_MODE: 码率控制模式，0=VBR，1=CBR，2=FIXQP，3=AVBR。
+# DEVICE_RC_MODE: 码率控制模式，0=VBR，1=CBR，2=FIXQP，3=AVBR。
 rc_mode = 1
 
-# GATEWAY_H264_PROFILE: H.264 profile，例如 100=High。
+# DEVICE_H264_PROFILE: H.264 profile，例如 100=High。
 h264_profile = 100
 
-# GATEWAY_H264_LEVEL: H.264 level。
+# DEVICE_H264_LEVEL: H.264 level。
 h264_level = 42
 
-# GATEWAY_H264_CABAC_EN: 是否启用 H.264 CABAC。
+# DEVICE_H264_CABAC_EN: 是否启用 H.264 CABAC。
 h264_cabac_en = 1
 
-# GATEWAY_QP_INIT: 初始 QP。
+# DEVICE_QP_INIT: 初始 QP。
 qp_init = 30
 
-# GATEWAY_QP_MIN: P/B 帧最小 QP。
+# DEVICE_QP_MIN: P/B 帧最小 QP。
 qp_min = 22
 
-# GATEWAY_QP_MAX: P/B 帧最大 QP。
+# DEVICE_QP_MAX: P/B 帧最大 QP。
 qp_max = 44
 
-# GATEWAY_QP_MIN_I: I 帧最小 QP。
+# DEVICE_QP_MIN_I: I 帧最小 QP。
 qp_min_i = 20
 
-# GATEWAY_QP_MAX_I: I 帧最大 QP。
+# DEVICE_QP_MAX_I: I 帧最大 QP。
 qp_max_i = 40
 
-# GATEWAY_QP_MAX_STEP: 相邻帧 QP 最大变化步长。
+# DEVICE_QP_MAX_STEP: 相邻帧 QP 最大变化步长。
 qp_max_step = 8
 
 # =============================================================================
@@ -204,7 +204,7 @@ ae_scene_confirm_ms = 3000
 #   1 starts RKAIQ before V4L2 STREAMON, then stops it after V4L2 deinit.
 # ISP_SENSOR_NAME can be empty; RKAIQ will try to resolve it from ISP_VIDEO_DEVICE.
 # ISP_WORKING_MODE: 0=normal, 16=HDR2, 32=HDR3 for common RKAIQ SDKs.
-# ISP_FALLBACK_ON_ERROR=1 lets the gateway continue when RKAIQ init fails.
+# ISP_FALLBACK_ON_ERROR=1 lets the device continue when RKAIQ init fails.
 # ISP_ENABLE: 是否启动 RKAIQ/ISP 控制链路。
 enable = 1
 
@@ -329,7 +329,7 @@ dehaze_strength = -1
 # ISP low-light scene optimization
 # Enables automatic night/low-light optimization based on RKAIQ AE env_lux/mean_luma.
 # Enter/exit thresholds use hysteresis to avoid frequent toggling near the boundary.
-# In low light, the gateway can raise exposure/gain, increase NR, lower sharpness,
+# In low light, the device can raise exposure/gain, increase NR, lower sharpness,
 # and boost encoder bitrate to absorb sensor noise complexity.
 # ISP_LOW_LIGHT_ENABLE: ISP 低照优化参数：enable。
 enable = 0
@@ -793,7 +793,7 @@ video_bitrate = 2097152
 video_codec_name = "H264"
 
 # STREAM_MAIN_RTMP_ENCODER_NAME: 编码器名称。
-encoder_name = "RKMediaGateway"
+encoder_name = "RK-IPC"
 
 # -----------------------------------------------------------------------------
 # 主码流输出：WebRTC
@@ -872,7 +872,7 @@ device_name = "RK3568 Camera"
 manufacturer = "Topeet"
 
 # STREAM_MAIN_GB28181_MODEL: GB28181 型号。
-model = "RKMediaGateway"
+model = "RK-IPC"
 
 # STREAM_MAIN_GB28181_FIRMWARE: GB28181 固件版本。
 firmware = "1.0.0"
@@ -881,7 +881,7 @@ firmware = "1.0.0"
 channel_id = 34020000001320000001
 
 # STREAM_MAIN_GB28181_USER_AGENT: SIP User-Agent。
-user_agent = "RKMediaGateway-GB28181/1.0"
+user_agent = "RK-IPC-GB28181/1.0"
 
 # STREAM_MAIN_GB28181_QUEUE_CAPACITY: 输出队列容量。
 queue_capacity = 64
@@ -1119,7 +1119,7 @@ video_bitrate = 1048576
 video_codec_name = "H264"
 
 # STREAM_SUB_RTMP_ENCODER_NAME: 编码器名称。
-encoder_name = "RKMediaGateway"
+encoder_name = "RK-IPC"
 
 # -----------------------------------------------------------------------------
 # 子码流输出：WebRTC

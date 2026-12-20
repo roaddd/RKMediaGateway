@@ -14,7 +14,7 @@ int main(int argc, char **argv)
 {
     IpCamCtx ipcam;
     IpCamConfig config;
-    const char *config_path = (argc > 1 && argv[1] && argv[1][0] != '\0') ? argv[1] : "media_gateway.toml";
+    const char *config_path = (argc > 1 && argv[1] && argv[1][0] != '\0') ? argv[1] : "ipcam.toml";
     int shell_ready = 0;
     int ret = 0;
 

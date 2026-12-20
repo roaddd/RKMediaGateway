@@ -33,9 +33,9 @@
 #define GB28181_DEFAULT_REGISTER_RETRY_INTERVAL 5
 #define GB28181_DEFAULT_DEVICE_NAME "RK3568 Camera"
 #define GB28181_DEFAULT_MANUFACTURER "Topeet"
-#define GB28181_DEFAULT_MODEL "RKMediaGateway"
+#define GB28181_DEFAULT_MODEL "RK-IPC"
 #define GB28181_DEFAULT_FIRMWARE "1.0.0"
-#define GB28181_DEFAULT_USER_AGENT "RKMediaGateway-GB28181/1.0"
+#define GB28181_DEFAULT_USER_AGENT "RK-IPC-GB28181/1.0"
 #define GB28181_DEFAULT_FPS 25
 #define GB28181_DEFAULT_BITRATE (2 * 1024 * 1024)
 #define GB28181_DEFAULT_GOP 25
@@ -931,7 +931,7 @@ static int send_catalog_response(Gb28181DeviceCtx *ctx, const char *sn)
     char inner_xml[2048];
     char xml_body[2304];
     int written = snprintf(inner_xml, sizeof(inner_xml),
-                           "<Response>\r\n  <CmdType>Catalog</CmdType>\r\n  <SN>%s</SN>\r\n  <DeviceID>%s</DeviceID>\r\n  <SumNum>1</SumNum>\r\n  <DeviceList Num=\"1\">\r\n    <Item>\r\n      <DeviceID>%s</DeviceID>\r\n      <Name>%s</Name>\r\n      <Manufacturer>%s</Manufacturer>\r\n      <Model>%s</Model>\r\n      <Owner>RKMediaGateway</Owner>\r\n      <CivilCode>%s</CivilCode>\r\n      <Address>%s</Address>\r\n      <Parental>0</Parental>\r\n      <SafetyWay>0</SafetyWay>\r\n      <RegisterWay>1</RegisterWay>\r\n      <Secrecy>0</Secrecy>\r\n      <Status>ON</Status>\r\n    </Item>\r\n  </DeviceList>\r\n</Response>\r\n",
+                           "<Response>\r\n  <CmdType>Catalog</CmdType>\r\n  <SN>%s</SN>\r\n  <DeviceID>%s</DeviceID>\r\n  <SumNum>1</SumNum>\r\n  <DeviceList Num=\"1\">\r\n    <Item>\r\n      <DeviceID>%s</DeviceID>\r\n      <Name>%s</Name>\r\n      <Manufacturer>%s</Manufacturer>\r\n      <Model>%s</Model>\r\n      <Owner>RK-IPC</Owner>\r\n      <CivilCode>%s</CivilCode>\r\n      <Address>%s</Address>\r\n      <Parental>0</Parental>\r\n      <SafetyWay>0</SafetyWay>\r\n      <RegisterWay>1</RegisterWay>\r\n      <Secrecy>0</Secrecy>\r\n      <Status>ON</Status>\r\n    </Item>\r\n  </DeviceList>\r\n</Response>\r\n",
                            sn, ctx->config.device_id, ctx->config.channel_id, ctx->config.device_name, ctx->config.manufacturer, ctx->config.model, ctx->config.device_domain, ctx->config.server_ip);
     if (written < 0 || (size_t)written >= sizeof(inner_xml))
     {

@@ -13,7 +13,7 @@ from .config import Settings, load_settings
 from .protocol import MAX_MESSAGE_BYTES
 from .router import Action, SignalingRouter
 
-LOGGER = logging.getLogger("rkmgw.signaling")
+LOGGER = logging.getLogger("ipcam.signaling")
 AUTH_TIMEOUT_SECONDS = 10  # 首条 register/auth 的最长等待时间。
 OUTBOX_CAPACITY = 64  # 单连接的有界发送队列，避免慢客户端无限积压消息。
 MAX_CONNECTIONS = 512  # 同时接入的 WebSocket 上限；与会话数上限独立。

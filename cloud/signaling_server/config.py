@@ -19,10 +19,10 @@ class Settings:
 
 
 def load_settings(auth_file: str | None = None) -> Settings:
-    """读取并校验私有凭据文件；路径来自参数或 RKMGW_SIGNAL_AUTH_FILE。"""
-    path_text = auth_file or os.environ.get("RKMGW_SIGNAL_AUTH_FILE", "")
+    """读取并校验私有凭据文件；路径来自参数或 IPCAM_SIGNAL_AUTH_FILE。"""
+    path_text = auth_file or os.environ.get("IPCAM_SIGNAL_AUTH_FILE", "")
     if not path_text:
-        raise ValueError("RKMGW_SIGNAL_AUTH_FILE is required")
+        raise ValueError("IPCAM_SIGNAL_AUTH_FILE is required")
     path = Path(path_text)
     with path.open("r", encoding="utf-8") as source:
         data = json.load(source)
@@ -49,11 +49,11 @@ def load_settings(auth_file: str | None = None) -> Settings:
         browser_tokens[token] = frozenset(allowed)
 
     # 端口可以由部署环境覆盖，但监听地址始终保持回环地址。
-    port_text = os.environ.get("RKMGW_SIGNAL_PORT", "8765")
+    port_text = os.environ.get("IPCAM_SIGNAL_PORT", "8765")
     try:
         port = int(port_text)
     except ValueError as error:
-        raise ValueError("RKMGW_SIGNAL_PORT must be an integer") from error
+        raise ValueError("IPCAM_SIGNAL_PORT must be an integer") from error
     if not 1 <= port <= 65535:
-        raise ValueError("RKMGW_SIGNAL_PORT must be between 1 and 65535")
+        raise ValueError("IPCAM_SIGNAL_PORT must be between 1 and 65535")
     return Settings("127.0.0.1", port, devices, browser_tokens)

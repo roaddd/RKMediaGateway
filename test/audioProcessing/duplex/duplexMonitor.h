@@ -1,8 +1,8 @@
 /** @file duplexMonitor.h
  * @brief 双工链路观测汇总：消费所属模块的自有快照，不访问设备/APM/队列内部对象。
  */
-#ifndef RKMGW_DUPLEX_MONITOR_H
-#define RKMGW_DUPLEX_MONITOR_H
+#ifndef IPCAM_DUPLEX_MONITOR_H
+#define IPCAM_DUPLEX_MONITOR_H
 #include "audioProcessing.h"
 #include <cstdio>
 #include <string>
