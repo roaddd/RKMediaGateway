@@ -569,7 +569,7 @@ export LD_LIBRARY_PATH=/opt/ipcam/lib:${LD_LIBRARY_PATH:-}
 在另一个终端检查：
 
 ```bash
-tail -f /tmp/ipcam.log
+tail -f /tmp/rkmedia_gateway.log
 ./ipcamctl getStatus
 ./ipcamctl getWebRTC
 ```
