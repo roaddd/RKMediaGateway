@@ -29,7 +29,7 @@ __attribute__((weak)) int ipcam_rga_scale_nv12(const uint8_t *src,
 /**
  * @description: 确保指定 stream 的缩放缓存容量足够。
  */
-static int ensure_scaled_frame_cache(IpCamCtx *ctx, int stream_idx, size_t need_size)
+static int ensure_scaled_frame_cache(IpCam *ctx, int stream_idx, size_t need_size)
 {
     uint8_t *new_buf;
     if (!ctx || stream_idx < 0 || stream_idx >= IPCAM_MAX_STREAMS)
@@ -150,7 +150,7 @@ static int scale_nv12_rga_if_available(const uint8_t *src,
 /**
  * @description: 为指定 stream 准备编码输入，必要时执行缩放。
  */
-static int prepare_stream_encode_input(IpCamCtx *ctx,
+static int prepare_stream_encode_input(IpCam *ctx,
                                        int stream_idx,
                                        const uint8_t *raw_frame,
                                        size_t raw_len,
@@ -269,7 +269,7 @@ static void build_encoder_options(const IpCamStreamConfig *cfg, MppEncoderOption
 /**
  * @description: 使用 V4L2 协商结果覆盖 MPP 输入 stride，优先尝试 DMA-BUF 直通。
  */
-static void apply_capture_layout_encoder_options(IpCamCtx *ctx, int stream_idx, MppEncoderOptions *opt)
+static void apply_capture_layout_encoder_options(IpCam *ctx, int stream_idx, MppEncoderOptions *opt)
 {
     const IpCamStreamConfig *stream_cfg;
     const V4L2CaptureFormat *capture_format;
@@ -312,7 +312,7 @@ static void apply_capture_layout_encoder_options(IpCamCtx *ctx, int stream_idx, 
 /**
  * @description: 按当前 stream 配置重建 MPP 编码器。
  */
-int ipcam_reset_encoder(IpCamCtx *ctx, int stream_idx)
+int ipcam_reset_encoder(IpCam *ctx, int stream_idx)
 {
     MppEncoderOptions options;
     const IpCamStreamConfig *stream_cfg;
@@ -356,7 +356,7 @@ int ipcam_reset_encoder(IpCamCtx *ctx, int stream_idx)
 /**
  * @description: 消费外部输出通道的 IDR 请求并通知编码器。
  */
-static void trigger_external_idr_if_needed(IpCamCtx *ctx, int stream_idx)
+static void trigger_external_idr_if_needed(IpCam *ctx, int stream_idx)
 {
     int output_idx;
     int need_idr = 0;
@@ -366,7 +366,7 @@ static void trigger_external_idr_if_needed(IpCamCtx *ctx, int stream_idx)
     /*
      * 按码流遍历所有输出通道，而不是只检查 RTSP 和 GB28181。
      * WebRTC 新 video Track 就绪后也会请求 IDR；统一扫描可避免
-     * 为每种新协议在 IpCamCtx 中维护一套专用 output 索引。
+     * 为每种新协议在 IpCam 中维护一套专用 output 索引。
      */
     for (output_idx = 0; output_idx < ctx->output.count; ++output_idx)
     {
@@ -388,7 +388,7 @@ static void trigger_external_idr_if_needed(IpCamCtx *ctx, int stream_idx)
 /**
  * @description: 准备单帧编码输入并记录缩放 fallback 告警。
  */
-static int ensure_stream_input(IpCamCtx *ctx,
+static int ensure_stream_input(IpCam *ctx,
                                IpCamRunState *state,
                                int stream_idx,
                                const MediaFrame *frame,
@@ -424,7 +424,7 @@ static int ensure_stream_input(IpCamCtx *ctx,
 /**
  * @description: 检查当前 V4L2 DMA-BUF 是否与 MPP 输入布局满足直通条件。
  */
-static int can_encode_stream_dmabuf_direct(const IpCamCtx *ctx,
+static int can_encode_stream_dmabuf_direct(const IpCam *ctx,
                                            int stream_idx,
                                            const MediaFrame *frame,
                                            int dmabuf_fd,
@@ -504,7 +504,7 @@ static int can_encode_stream_dmabuf_direct(const IpCamCtx *ctx,
 /**
  * @description: 编码一帧视频，并在连续失败时重建编码器。
  */
-static int encode_stream_frame(IpCamCtx *ctx,
+static int encode_stream_frame(IpCam *ctx,
                                IpCamRunState *state,
                                int stream_idx,
                                const MediaFrame *frame,
@@ -606,7 +606,7 @@ static int encode_stream_frame(IpCamCtx *ctx,
 /**
  * @description: 将 H264 视频包分发到当前 stream 绑定的所有输出。
  */
-static int enqueue_stream_packet(IpCamCtx *ctx,
+static int enqueue_stream_packet(IpCam *ctx,
                                  int stream_idx,
                                  const MediaFrame *frame,
                                  uint8_t *h264_data,
@@ -678,7 +678,7 @@ static int enqueue_stream_packet(IpCamCtx *ctx,
 /**
  * @description: 将编码后的音频包分发到支持音频的输出。
  */
-static int enqueue_audio_packet(IpCamCtx *ctx,
+static int enqueue_audio_packet(IpCam *ctx,
                                 AudioEncoderRuntimeGroupId group_id,
                                 const AudioFrame *frame,
                                 const uint8_t *audio_data,
@@ -782,7 +782,7 @@ static int enqueue_audio_packet(IpCamCtx *ctx,
 }
 
 /* 同一编码组可被多个输出共用，只要有一个输出需要音频就应继续编码。 */
-static int audio_encoder_group_needs_pcm(const IpCamCtx *ctx,
+static int audio_encoder_group_needs_pcm(const IpCam *ctx,
                                          AudioEncoderRuntimeGroupId group_id)
 {
     for (int i = 0; i < ctx->output.count; ++i)
@@ -798,7 +798,7 @@ static int audio_encoder_group_needs_pcm(const IpCamCtx *ctx,
 /**
  * @description: 为有输出需求的编码组处理一批 PCM，并投递到绑定该组的输出。
  */
-int ipcam_process_audio_group(IpCamCtx *ctx,
+int ipcam_process_audio_group(IpCam *ctx,
                                       const AudioFrame *frame,
                                       AudioEncoderRuntimeGroupId group_id)
 {
@@ -938,7 +938,7 @@ int ipcam_process_audio_group(IpCamCtx *ctx,
 /**
  * @description: 按配置记录指定视频帧的 benchmark 样本。
  */
-static void record_stream_benchmark(IpCamCtx *ctx,
+static void record_stream_benchmark(IpCam *ctx,
                                     int stream_idx,
                                     const MediaFrame *frame,
                                     uint64_t encode_start_ts_us,
@@ -982,7 +982,7 @@ static void record_stream_benchmark(IpCamCtx *ctx,
 /**
  * @description: 可选地将 stream 0 的 H264 数据写入本地文件。
  */
-static void maybe_record_stream_file(IpCamCtx *ctx,
+static void maybe_record_stream_file(IpCam *ctx,
                                      int stream_idx,
                                      uint64_t frame_id,
                                      const uint8_t *h264_data,
@@ -1005,7 +1005,7 @@ static void maybe_record_stream_file(IpCamCtx *ctx,
  * 本函数只负责把具体MPP结构转换为硬件无关的统计视图。统计模块不直接依赖
  * MppEncoderTiming，便于在没有RK MPP SDK的主机上独立执行单元测试。
  */
-static int record_video_pipeline_encode_stats(IpCamCtx *ctx,
+static int record_video_pipeline_encode_stats(IpCam *ctx,
                                               int stream_idx,
                                               int encode_result,
                                               const MppEncoderTiming *encoder_timing)
@@ -1076,7 +1076,7 @@ static int record_video_pipeline_encode_stats(IpCamCtx *ctx,
 /**
  * @description: 处理一帧视频，完成输入准备、编码、分发和统计。
  */
-int ipcam_process_stream(IpCamCtx *ctx,
+int ipcam_process_stream(IpCam *ctx,
                                  IpCamRunState *state,
                                  const MediaFrame *frame,
                                  int stream_idx)

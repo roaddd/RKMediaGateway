@@ -1,4 +1,4 @@
-﻿#include <stdio.h>
+#include <stdio.h>
 
 #include <atomic>
 #include <cerrno>
@@ -23,7 +23,7 @@ extern "C"
  */
 struct IpCamSignalContext
 {
-    IpCamCtx *ipcam;             /* 收到退出信号后需要停止的网关实例。 */
+    IpCam *ipcam;             /* 收到退出信号后需要停止的网关实例。 */
     std::atomic<bool> shutdown_requested; /* 主流程是否已自行结束，要求信号线程退出。 */
 
     IpCamSignalContext()
@@ -37,7 +37,7 @@ struct IpCamSignalContext
  * @param[in] arg 指向 IpCamSignalContext 的线程参数。
  * @return 始终返回 NULL。
  * @note 本线程运行在普通线程上下文，收到信号后可以安全记录日志并调用
- *       ipcam_stop()；具体资源仍由网关主流程按依赖顺序释放。
+ *       ipcam_request_stop()；具体资源仍由网关主流程按依赖顺序释放。
  */
 static void *ipcam_signal_thread_main(void *arg)
 {
@@ -66,7 +66,7 @@ static void *ipcam_signal_thread_main(void *arg)
         if (signal_number == SIGINT || signal_number == SIGTERM)
         {
             LOG_INFO("ipcam received signal=%d, requesting graceful shutdown", signal_number);
-            ipcam_stop(context->ipcam);
+            ipcam_request_stop(context->ipcam);
             break;
         }
         if (signal_number < 0 && (errno == EAGAIN || errno == EINTR))
@@ -188,7 +188,7 @@ static void log_main_config_snapshot(const IpCamConfig *config)
 
 int main(int argc, char **argv)
 {
-    IpCamCtx ipcam = {};
+    IpCam *ipcam = NULL;
     IpCamConfig config = {};
     IpCamSignalContext signal_context;
     sigset_t exit_signal_set;
@@ -242,7 +242,8 @@ int main(int argc, char **argv)
         LOG_WARN("shell command server init failed, runtime shell debug disabled");
     }
 
-    if (ipcam_init(&ipcam, &config) < 0)
+    ipcam = ipcam_create(&config);
+    if (!ipcam)
     {
         LOG_ERROR("failed to initialize ipcam");
         ret = -1;
@@ -256,10 +257,10 @@ int main(int argc, char **argv)
     }
 
     /*
-     * 信号线程只把进程退出请求转换为 ipcam_stop()。帧源停止、编码 worker
+     * 信号线程只把进程退出请求转换为 ipcam_request_stop()。帧源停止、编码 worker
      * 回收、MPP 释放以及 V4L2/DMA-BUF 释放仍由原有主流程统一完成。
      */
-    signal_context.ipcam = &ipcam;
+    signal_context.ipcam = ipcam;
     signal_context.shutdown_requested.store(false);
     pthread_ret = pthread_create(&signal_thread, NULL, ipcam_signal_thread_main, &signal_context);
     if (pthread_ret != 0)
@@ -270,7 +271,7 @@ int main(int argc, char **argv)
     }
     signal_thread_ready = 1;
 
-    ret = ipcam_run(&ipcam);
+    ret = ipcam_run(ipcam);
     /* 网关因信号或内部错误返回后，先回收信号线程，再释放初始化期资源。 */
     signal_context.shutdown_requested.store(true);
     pthread_ret = pthread_join(signal_thread, NULL);
@@ -299,7 +300,8 @@ out:
     }
     if (ipcam_ready)
     {
-        ipcam_deinit(&ipcam);
+        ipcam_destroy(ipcam);
+        ipcam = NULL;
     }
     if (signal_mask_ready)
     {

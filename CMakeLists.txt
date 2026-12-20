@@ -25,6 +25,7 @@ include_directories(${PROJECT_SOURCE_DIR}/bussiness/audioEncoder/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/mppEncoder/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/mediaCore/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/ipcam/inc)
+include_directories(${PROJECT_SOURCE_DIR}/bussiness/ipcam/src)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/ipcamConfig/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/videoFrameRate/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/ipcam/src/debug/inc)
@@ -378,147 +379,76 @@ if(BUILD_TARGET STREQUAL "mpp_test" OR BUILD_TARGET STREQUAL "all")
     )
 endif()
 
-if(BUILD_TARGET STREQUAL "rk_ipcam" OR BUILD_TARGET STREQUAL "all")
-    set(IPCAM_OUTPUT_SRC
-        ${IPCAM_SRC}
-        ${IPCAM_DEBUG_SRC}
-        ${MEDIA_OUTPUT_SRC}
-    )
+set(IPCAM_CORE_SRC
+    ${V4L2_CAPTURE_SRC}
+    ${AUDIO_CAPTURE_SRC}
+    ${AUDIO_FRAME_SOURCE_SRC}
+    ${AUDIO_DECODER_SRC}
+    ${AUDIO_PLAYBACK_SRC}
+    ${AUDIO_TALKBACK_SRC}
+    ${AUDIO_ENCODER_SRC}
+    ${MPP_ENCODER_SRC}
+    ${MEDIA_CORE_SRC}
+    ${MEDIA_FRAME_SOURCE_SRC}
+    ${ISP_CONTROLLER_SRC}
+    ${DEF_VALUE_SRC}
+    ${UTIL_SRC}
+    ${THREAD_MESSAGE_QUEUE_SRC}
+    ${debug_command_SRC}
+    ${SYSTEM_DEBUG_SRC}
+    ${MEDIA_OUTPUT_SRC}
+    ${IPCAM_SRC}
+    ${IPCAM_DEBUG_SRC}
+)
 
-    add_executable(rk_ipcam
-        ${PROJECT_SOURCE_DIR}/main/main.cpp
-        ${V4L2_CAPTURE_SRC}
-        ${AUDIO_CAPTURE_SRC}
-        ${AUDIO_FRAME_SOURCE_SRC}
-        ${AUDIO_DECODER_SRC}
-        ${AUDIO_PLAYBACK_SRC}
-        ${AUDIO_TALKBACK_SRC}
-        ${AUDIO_ENCODER_SRC}
-        ${MPP_ENCODER_SRC}
-        ${MEDIA_CORE_SRC}
-        ${MEDIA_FRAME_SOURCE_SRC}
-        ${ISP_CONTROLLER_SRC}
-        ${DEF_VALUE_SRC}
-        ${UTIL_SRC}
-        ${THREAD_MESSAGE_QUEUE_SRC}
-        ${debug_command_SRC}
-        ${SYSTEM_DEBUG_SRC}
-        ${IPCAM_OUTPUT_SRC}
+if(BUILD_TARGET STREQUAL "rk_ipcam" OR
+   BUILD_TARGET STREQUAL "dual_output_test" OR
+   BUILD_TARGET STREQUAL "ipcam_pipeline_integration_test" OR
+   BUILD_TARGET STREQUAL "all")
+    add_library(ipcam_core STATIC
+        ${IPCAM_CORE_SRC}
     )
-    target_link_libraries(rk_ipcam PRIVATE media_capability video_frame_rate rockchip_mpp rtsp_server eXosip2 osip2 osipparser2 ssl crypto logger pthread m)
-    target_enable_webrtc_output(rk_ipcam)
-    target_enable_opus_codec(rk_ipcam)
+    target_link_libraries(ipcam_core PUBLIC media_capability video_frame_rate rockchip_mpp rtsp_server eXosip2 osip2 osipparser2 ssl crypto logger pthread m)
+    target_enable_webrtc_output(ipcam_core)
+    target_enable_opus_codec(ipcam_core)
     if(ENABLE_RKAIQ)
-        target_compile_definitions(rk_ipcam PRIVATE ENABLE_RKAIQ=1)
-        target_link_libraries(rk_ipcam PRIVATE rkaiq)
+        target_compile_definitions(ipcam_core PUBLIC ENABLE_RKAIQ=1)
+        target_link_libraries(ipcam_core PUBLIC rkaiq)
     endif()
     if(ENABLE_RTMP)
-        target_compile_definitions(rk_ipcam PRIVATE ENABLE_RTMP_OUTPUT=1)
+        target_compile_definitions(ipcam_core PUBLIC ENABLE_RTMP_OUTPUT=1)
         if(LIBRTMP_INCLUDE_DIR AND LIBRTMP_LIBRARY)
-            target_include_directories(rk_ipcam SYSTEM PRIVATE ${LIBRTMP_INCLUDE_DIR} ${LIBRTMP_COMPAT_INCLUDE_DIR})
-            target_link_libraries(rk_ipcam PRIVATE ${LIBRTMP_LIBRARY})
-            target_compile_definitions(rk_ipcam PRIVATE ENABLE_RTMP_LIBRTMP=1)
+            target_include_directories(ipcam_core SYSTEM PRIVATE ${LIBRTMP_INCLUDE_DIR} ${LIBRTMP_COMPAT_INCLUDE_DIR})
+            target_link_libraries(ipcam_core PUBLIC ${LIBRTMP_LIBRARY})
+            target_compile_definitions(ipcam_core PUBLIC ENABLE_RTMP_LIBRTMP=1)
         else()
-            message(WARNING "ENABLE_RTMP=ON but librtmp not found; building RTMP skeleton without real transport")
+            message(WARNING "ENABLE_RTMP=ON but librtmp not found; building without real RTMP transport")
         endif()
     endif()
-    target_link_alsa_audio(rk_ipcam)
-    target_enable_fdk_aac_encoder(rk_ipcam)
-    set_target_properties(rk_ipcam PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
-    )
-endif()
+    target_link_alsa_audio(ipcam_core)
+    target_enable_fdk_aac_encoder(ipcam_core)
 
-if(BUILD_TARGET STREQUAL "dual_output_test" OR BUILD_TARGET STREQUAL "all")
-    set(DUAL_OUTPUT_SRC
-        ${IPCAM_SRC}
-        ${IPCAM_DEBUG_SRC}
-        ${MEDIA_OUTPUT_SRC}
-    )
+    if(BUILD_TARGET STREQUAL "rk_ipcam" OR BUILD_TARGET STREQUAL "all")
+        add_executable(rk_ipcam
+            ${PROJECT_SOURCE_DIR}/main/main_ipcam.cpp
+        )
+        target_link_libraries(rk_ipcam PRIVATE ipcam_core)
+        target_enable_webrtc_output(rk_ipcam)
+        set_target_properties(rk_ipcam PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
+        )
+    endif()
 
-    add_executable(dual_output_test
-        ${PROJECT_SOURCE_DIR}/main/main_dual_output_test.cpp
-        ${V4L2_CAPTURE_SRC}
-        ${AUDIO_CAPTURE_SRC}
-        ${AUDIO_FRAME_SOURCE_SRC}
-        ${AUDIO_DECODER_SRC}
-        ${AUDIO_PLAYBACK_SRC}
-        ${AUDIO_TALKBACK_SRC}
-        ${AUDIO_ENCODER_SRC}
-        ${MPP_ENCODER_SRC}
-        ${MEDIA_CORE_SRC}
-        ${MEDIA_FRAME_SOURCE_SRC}
-        ${ISP_CONTROLLER_SRC}
-        ${UTIL_SRC}
-        ${THREAD_MESSAGE_QUEUE_SRC}
-        ${debug_command_SRC}
-        ${SYSTEM_DEBUG_SRC}
-        ${DUAL_OUTPUT_SRC}
-    )
-    target_link_libraries(dual_output_test PRIVATE media_capability video_frame_rate rockchip_mpp rtsp_server eXosip2 osip2 osipparser2 ssl crypto logger pthread m)
-    target_enable_webrtc_output(dual_output_test)
-    target_enable_opus_codec(dual_output_test)
-    if(ENABLE_RKAIQ)
-        target_compile_definitions(dual_output_test PRIVATE ENABLE_RKAIQ=1)
-        target_link_libraries(dual_output_test PRIVATE rkaiq)
+    if(BUILD_TARGET STREQUAL "dual_output_test" OR BUILD_TARGET STREQUAL "all")
+        add_executable(dual_output_test
+            ${PROJECT_SOURCE_DIR}/main/main_dual_output_test.cpp
+        )
+        target_link_libraries(dual_output_test PRIVATE ipcam_core)
+        target_enable_webrtc_output(dual_output_test)
+        set_target_properties(dual_output_test PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
+        )
     endif()
-    if(ENABLE_RTMP)
-        target_compile_definitions(dual_output_test PRIVATE ENABLE_RTMP_OUTPUT=1)
-        if(LIBRTMP_INCLUDE_DIR AND LIBRTMP_LIBRARY)
-            target_include_directories(dual_output_test SYSTEM PRIVATE ${LIBRTMP_INCLUDE_DIR} ${LIBRTMP_COMPAT_INCLUDE_DIR})
-            target_link_libraries(dual_output_test PRIVATE ${LIBRTMP_LIBRARY})
-            target_compile_definitions(dual_output_test PRIVATE ENABLE_RTMP_LIBRTMP=1)
-        else()
-            message(WARNING "ENABLE_RTMP=ON but librtmp not found; building dual_output_test without real RTMP transport")
-        endif()
-    endif()
-    target_link_alsa_audio(dual_output_test)
-    target_enable_fdk_aac_encoder(dual_output_test)
-    set_target_properties(dual_output_test PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
-    )
-endif()
-
-if(BUILD_TARGET STREQUAL "all_services" OR BUILD_TARGET STREQUAL "gb28181_device" OR BUILD_TARGET STREQUAL "all")
-    add_executable(all_services
-        ${PROJECT_SOURCE_DIR}/main/main_all_services.cpp
-        ${V4L2_CAPTURE_SRC}
-        ${AUDIO_CAPTURE_SRC}
-        ${AUDIO_FRAME_SOURCE_SRC}
-        ${AUDIO_DECODER_SRC}
-        ${AUDIO_PLAYBACK_SRC}
-        ${AUDIO_TALKBACK_SRC}
-        ${AUDIO_ENCODER_SRC}
-        ${MPP_ENCODER_SRC}
-        ${MEDIA_CORE_SRC}
-        ${MEDIA_FRAME_SOURCE_SRC}
-        ${ISP_CONTROLLER_SRC}
-        ${DEF_VALUE_SRC}
-        ${UTIL_SRC}
-        ${THREAD_MESSAGE_QUEUE_SRC}
-        ${debug_command_SRC}
-        ${SYSTEM_DEBUG_SRC}
-        ${MEDIA_OUTPUT_SRC}
-        ${IPCAM_SRC}
-        ${IPCAM_DEBUG_SRC}
-    )
-    target_link_libraries(all_services PRIVATE media_capability video_frame_rate rockchip_mpp rtsp_server eXosip2 osip2 osipparser2 ssl crypto logger pthread m)
-    target_enable_webrtc_output(all_services)
-    target_enable_opus_codec(all_services)
-    if(ENABLE_RKAIQ)
-        target_compile_definitions(all_services PRIVATE ENABLE_RKAIQ=1)
-        target_link_libraries(all_services PRIVATE rkaiq)
-    endif()
-    target_include_directories(all_services SYSTEM PRIVATE
-        ${THIRDPARTY_OSIP_ROOT}/inc
-        ${EXOSIP_COMPAT_INCLUDE_DIR}
-        ${OPENSSL_COMPAT_INCLUDE_DIR}
-    )
-    target_link_alsa_audio(all_services)
-    target_enable_fdk_aac_encoder(all_services)
-    set_target_properties(all_services PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
-    )
 endif()
 
 message(STATUS "BUILD_TARGET=${BUILD_TARGET}")

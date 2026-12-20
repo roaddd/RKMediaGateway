@@ -25,7 +25,7 @@ extern "C"
 /** 正式网关运行线程的输入与返回结果。 */
 typedef struct
 {
-    IpCamCtx *ipcam; /* 被测生产网关实例。 */
+    IpCam *ipcam; /* 被测生产网关实例。 */
     int run_result;           /* ipcam_run返回值。 */
 } IpCamPipelineTestRuntime;
 
@@ -59,7 +59,7 @@ static void *ipcam_pipeline_run_thread(void *arg)
  * @brief 打印并校验一个采集源的正式链路统计。
  * @return 统计有效返回MEDIA_OK，否则返回对应错误码。
  */
-static MediaResult verify_capture_source(IpCamCtx *ipcam, int source_idx)
+static MediaResult verify_capture_source(IpCam *ipcam, int source_idx)
 {
     MediaFrameSourceStats stats = {0};
     MediaResult result = MEDIA_OK;
@@ -103,7 +103,7 @@ static MediaResult verify_capture_source(IpCamCtx *ipcam, int source_idx)
  * @brief 打印并校验一个视频流的正式编码统计。
  * @return 统计有效返回MEDIA_OK，否则返回对应错误码。
  */
-static MediaResult verify_video_stream(IpCamCtx *ipcam, int stream_idx)
+static MediaResult verify_video_stream(IpCam *ipcam, int stream_idx)
 {
     IpCamVideoPipelineStats stats = {0};
     MediaResult result = MEDIA_OK;
@@ -160,7 +160,7 @@ static MediaResult verify_video_stream(IpCamCtx *ipcam, int stream_idx)
  */
 int main(int argc, char **argv)
 {
-    IpCamCtx ipcam = {0};
+    IpCam *ipcam = NULL;
     IpCamConfig config = {0};
     IpCamPipelineTestRuntime runtime = {0};
     pthread_t run_thread = {0};
@@ -267,14 +267,15 @@ int main(int argc, char **argv)
                config.video.streams[stream_idx].enable_rtsp ? "on" : "off");
     }
 
-    if (ipcam_init(&ipcam, &config) != MEDIA_OK)
+    ipcam = ipcam_create(&config);
+    if (!ipcam)
     {
         LOG_ERROR("ipcam pipeline integration test failed: init config=%s",
                   config_path);
         return EXIT_FAILURE;
     }
 
-    runtime.ipcam = &ipcam;
+    runtime.ipcam = ipcam;
     runtime.run_result = MEDIA_ERR;
     thread_ret = pthread_create(&run_thread,
                                 NULL,
@@ -284,18 +285,18 @@ int main(int argc, char **argv)
     {
         LOG_ERROR("ipcam pipeline integration test failed: pthread_create ret=%d",
                   thread_ret);
-        ipcam_deinit(&ipcam);
+        ipcam_destroy(ipcam);
         return EXIT_FAILURE;
     }
 
     sleep(static_cast<unsigned int>(duration_sec));
-    ipcam_stop(&ipcam);
+    ipcam_request_stop(ipcam);
     thread_ret = pthread_join(run_thread, NULL);
     if (thread_ret != 0)
     {
         LOG_ERROR("ipcam pipeline integration test failed: pthread_join ret=%d",
                   thread_ret);
-        ipcam_deinit(&ipcam);
+        ipcam_destroy(ipcam);
         return EXIT_FAILURE;
     }
     if (runtime.run_result != MEDIA_OK)
@@ -310,18 +311,18 @@ int main(int argc, char **argv)
          source_idx < config.input.capture_source_count;
          ++source_idx)
     {
-        if (verify_capture_source(&ipcam, source_idx) != MEDIA_OK)
+        if (verify_capture_source(ipcam, source_idx) != MEDIA_OK)
             test_failed = 1;
     }
     for (stream_idx = 0; stream_idx < config.video.stream_count; ++stream_idx)
     {
         if (!config.video.streams[stream_idx].enabled)
             continue;
-        if (verify_video_stream(&ipcam, stream_idx) != MEDIA_OK)
+        if (verify_video_stream(ipcam, stream_idx) != MEDIA_OK)
             test_failed = 1;
     }
 
-    ipcam_deinit(&ipcam);
+    ipcam_destroy(ipcam);
     if (test_failed)
         return EXIT_FAILURE;
 

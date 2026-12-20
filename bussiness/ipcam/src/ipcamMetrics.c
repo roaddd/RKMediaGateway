@@ -21,7 +21,7 @@ static void bench_metric_record(benchmarkMetric *metric, uint64_t value_us)
         metric->max_us = value_us;
 }
 
-void ipcam_metrics_log_frame_trace(IpCamCtx *ctx,
+void ipcam_metrics_log_frame_trace(IpCam *ctx,
                                            int stream_idx,
                                            const MediaFrame *frame,
                                            const MediaPacket *packet,
@@ -62,14 +62,14 @@ void ipcam_metrics_log_frame_trace(IpCamCtx *ctx,
              h264_len);
 }
 
-void ipcam_bench_reset_window(IpCamCtx *ctx)
+void ipcam_bench_reset_window(IpCam *ctx)
 {
     if (!ctx)
         return;
     memset(ctx->metrics.benchmark.streams, 0, sizeof(ctx->metrics.benchmark.streams));
 }
 
-void ipcam_bench_record_sample(IpCamCtx *ctx,
+void ipcam_bench_record_sample(IpCam *ctx,
                                        int stream_idx,
                                        uint64_t camera_buffer_wait_us,
                                        uint64_t dqbuf_ioctl_duration_us,
@@ -119,7 +119,7 @@ void ipcam_bench_record_sample(IpCamCtx *ctx,
     bench_metric_record(&window->dqbuf_to_output_queued, dqbuf_to_output_queued_us);
 }
 
-static void ipcam_bench_log_stream(IpCamCtx *ctx, int stream_idx)
+static void ipcam_bench_log_stream(IpCam *ctx, int stream_idx)
 {
     IpCamBenchmarkWindow *window = &ctx->metrics.benchmark.streams[stream_idx];
     double sample_count;
@@ -201,7 +201,7 @@ static void ipcam_bench_log_stream(IpCamCtx *ctx, int stream_idx)
              window->dqbuf_to_output_queued.max_us);
 }
 
-void ipcam_bench_log_and_reset_if_due(IpCamCtx *ctx)
+void ipcam_bench_log_and_reset_if_due(IpCam *ctx)
 {
     uint64_t now;
     uint64_t span_us;

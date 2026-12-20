@@ -218,7 +218,7 @@ static const IpCamNetworkLevelConfig *adaptive_network_level_config(const IpCamN
  * stream.fps 限制网络反馈策略的结果。因此这里取配置中所有可能的最高帧率，
  * 作为 scene.max_fps 的兜底上限。
  */
-static int adaptive_get_global_max_fps(IpCamCtx *ctx)
+static int adaptive_get_global_max_fps(IpCam *ctx)
 {
     int max_fps = 0;
     int stream_idx = 0;
@@ -253,7 +253,7 @@ static int adaptive_get_global_max_fps(IpCamCtx *ctx)
  * 该函数只产出约束，不直接修改硬件。
  * @return MEDIA_OK 表示场景侧约束更新成功，错误码表示配置或状态非法。
  */
-static int adaptive_update_scene_constraint(IpCamCtx *ctx)
+static int adaptive_update_scene_constraint(IpCam *ctx)
 {
     MediaAdaptCtrlState *state = NULL;
     const IpCamLightFpsPolicyConfig *fps_cfg = NULL;
@@ -309,7 +309,7 @@ static int adaptive_update_scene_constraint(IpCamCtx *ctx)
 /**
  * @brief 汇总指定码流所有输出通道的最大队列深度，作为该码流网络压力输入。
  */
-static int adaptive_get_stream_output_queue_depth(IpCamCtx *ctx, int stream_idx)
+static int adaptive_get_stream_output_queue_depth(IpCam *ctx, int stream_idx)
 {
     MediaOutputStats output_stats = {0};
     int i = 0;
@@ -338,7 +338,7 @@ static int adaptive_get_stream_output_queue_depth(IpCamCtx *ctx, int stream_idx)
  * @brief 根据 RTCP RR 和输出队列压力生成网络侧约束。
  * @return 网络侧码率和 pacing 调整结果。
  */
-static MediaAdaptNetworkDecision adaptive_update_network_constraint(IpCamCtx *ctx)
+static MediaAdaptNetworkDecision adaptive_update_network_constraint(IpCam *ctx)
 {
     MediaAdaptCtrlState *state = NULL;
     const IpCamNetworkAdaptiveConfig *network = NULL;
@@ -550,7 +550,7 @@ static int adaptive_compute_gop(const IpCamNetworkEncodePolicyConfig *cfg,
  * @brief 根据最终 fps 和各路网络码率系数生成每路编码器目标运行参数。
  * @return MEDIA_OK 表示目标编码参数生成成功，错误码表示输入或配置非法。
  */
-static int adaptive_build_target_params(IpCamCtx *ctx, const MediaAdaptNetworkDecision *decision)
+static int adaptive_build_target_params(IpCam *ctx, const MediaAdaptNetworkDecision *decision)
 {
     MediaAdaptCtrlState *state = NULL;
     const IpCamNetworkEncodePolicyConfig *cfg = NULL;
@@ -651,7 +651,7 @@ static int adaptive_build_target_params(IpCamCtx *ctx, const MediaAdaptNetworkDe
  * 手动命令只覆盖码率，其余参数取当前已提交配置。若亮度策略正在切换 source 0
  * 的帧率，则同时携带融合后的目标帧率，避免完整参数命令把帧率写回旧值。
  */
-static int adaptive_build_manual_bitrate_targets(IpCamCtx *ctx)
+static int adaptive_build_manual_bitrate_targets(IpCam *ctx)
 {
     MediaAdaptCtrlState *state = NULL;
     IpCamStreamConfig *stream = NULL;
@@ -727,7 +727,7 @@ static int adaptive_build_manual_bitrate_targets(IpCamCtx *ctx)
  *
  * 网络自适应关闭时生成中性网络约束，保证最终融合只受场景侧影响。
  */
-static MediaAdaptNetworkDecision ipcam_update_network_policy(IpCamCtx *ctx)
+static MediaAdaptNetworkDecision ipcam_update_network_policy(IpCam *ctx)
 {
     MediaAdaptCtrlState *state = NULL;
     MediaAdaptNetworkDecision network_decision;
@@ -783,7 +783,7 @@ static MediaAdaptNetworkDecision ipcam_update_network_policy(IpCamCtx *ctx)
  * @brief 联合控制输出：合并场景约束和网络约束，生成最终 fps、码率和 GOP 目标。
  * @return MEDIA_OK 表示融合成功，错误码表示融合过程发现非法参数。
  */
-static int ipcam_fuse_runtime_policy_outputs(IpCamCtx *ctx,
+static int ipcam_fuse_runtime_policy_outputs(IpCam *ctx,
                                                      MediaAdaptNetworkDecision network_decision)
 {
     MediaAdaptCtrlState *state = NULL;
@@ -1055,7 +1055,7 @@ static int light_fps_confirm_ms(const IpCamLightFpsPolicyConfig *cfg, int target
  * 本函数只推进 AE/亮度侧状态机，并刷新 scene 约束，不读取 RTCP，也不做最终融合。
  * @return MEDIA_OK 表示亮度侧策略更新成功，错误码表示配置或状态非法。
  */
-static int ipcam_update_light_fps_policy(IpCamCtx *ctx)
+static int ipcam_update_light_fps_policy(IpCam *ctx)
 {
     const IpCamLightFpsPolicyConfig *cfg = NULL;
     MediaLightFpsState *state = NULL;
@@ -1223,7 +1223,7 @@ out_update_scene:
 
 /* todo:调用 RTCP/输出队列反馈过程，得到网络侧帧率、码率，这个过程怎么规定呢，因为同一个编码器可以被不同的输出通道使用，
 同一个输出通道又可能有很多的客户端拉流或者其它操作 */
-void ipcam_refresh_adaptive_policy_targets_if_due(IpCamCtx *ctx)
+void ipcam_refresh_adaptive_policy_targets_if_due(IpCam *ctx)
 {
     MediaAdaptNetworkDecision network_decision;
     int manual_bitrate_work = 0;

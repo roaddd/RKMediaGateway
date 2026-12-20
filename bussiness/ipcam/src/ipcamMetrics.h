@@ -1,7 +1,7 @@
 #ifndef IPCAM_METRICS_H
 #define IPCAM_METRICS_H
 
-#include "ipcam.h"
+#include "ipcamInternal.h"
 #include "mediaFrameSource.h"
 
 #include <stddef.h>
@@ -11,8 +11,8 @@
 extern "C" {
 #endif
 
-void ipcam_bench_reset_window(IpCamCtx *ctx);
-void ipcam_bench_record_sample(IpCamCtx *ctx,
+void ipcam_bench_reset_window(IpCam *ctx);
+void ipcam_bench_record_sample(IpCam *ctx,
                                        int stream_idx,
                                        uint64_t camera_buffer_wait_us,
                                        uint64_t dqbuf_ioctl_duration_us,
@@ -27,8 +27,8 @@ void ipcam_bench_record_sample(IpCamCtx *ctx,
                                        const MppEncoderTiming *encoder_timing,
                                        uint64_t dqbuf_to_encode_done_us,
                                        uint64_t dqbuf_to_output_queued_us);
-void ipcam_bench_log_and_reset_if_due(IpCamCtx *ctx);
-void ipcam_metrics_log_frame_trace(IpCamCtx *ctx,
+void ipcam_bench_log_and_reset_if_due(IpCam *ctx);
+void ipcam_metrics_log_frame_trace(IpCam *ctx,
                                            int stream_idx,
                                            const MediaFrame *frame,
                                            const MediaPacket *packet,

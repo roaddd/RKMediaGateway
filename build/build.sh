@@ -22,7 +22,6 @@
 #   ./build.sh audio_processing_replay_test Release
 #   ./build.sh audio_processing_duplex_test Release
 #   ./build.sh audio_playback_timing_test Release OFF
-#   ./build.sh gb28181_device Release
 #   ./build.sh webrtc_peerconnection_test Release
 #   ./build.sh webrtc_ws_server_test Release
 #   ./build.sh webrtc_audio_receiver_test Release

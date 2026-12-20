@@ -15,7 +15,7 @@
  * 调用方在完成日志输出后再更新时间戳，保证下一轮统计窗口
  * 从本次日志输出时刻开始计算。
  */
-static void reset_throughput_window(IpCamCtx *ctx)
+static void reset_throughput_window(IpCam *ctx)
 {
     int i;
 
@@ -35,7 +35,7 @@ static void reset_throughput_window(IpCamCtx *ctx)
  * 该日志用于判断编码端是否正常产出、下游协议队列是否堆积、
  * 是否丢帧、是否等待关键帧或正在恢复协议发送条件。
  */
-static void log_output_stats(IpCamCtx *ctx)
+static void log_output_stats(IpCam *ctx)
 {
     MediaOutputStats stats = {0};
     int i = 0;
@@ -70,7 +70,7 @@ static void log_output_stats(IpCamCtx *ctx)
  * 当前用于低照度基线测试，只查询并打印 ISP、AE、AWB 状态，
  * 不主动修改 ISP 参数，也不触发低照度策略。
  */
-static void log_isp_status(IpCamCtx *ctx)
+static void log_isp_status(IpCam *ctx)
 {
     IspControllerStatus status;
     const char *health_name = "unknown";
@@ -180,7 +180,7 @@ static void log_isp_status(IpCamCtx *ctx)
  * stats_interval_sec 判断是否到达统计周期；未到周期直接返回。
  * 到达周期后打印日志、重置窗口并刷新 last_ts_us，形成下一轮统计窗口。
  */
-void ipcam_log_throughput_if_due(IpCamCtx *ctx)
+void ipcam_log_throughput_if_due(IpCam *ctx)
 {  /* todo:这个函数名字需要改一下，看不出是统计什么数据 */
     uint64_t now = ipcam_get_now_us();
     uint64_t span_us = now - ctx->metrics.throughput.last_ts_us;
@@ -276,7 +276,7 @@ void ipcam_log_throughput_if_due(IpCamCtx *ctx)
  * 该接口不会重置统计窗口，只根据当前窗口累计帧数、字节数和
  * last_ts_us 计算即时 fps/bitrate，供外部状态查询或测试程序读取。
  */
-void ipcam_get_stats_snapshot(IpCamCtx *ctx, IpCamStatsSnapshot *snapshot)
+void ipcam_get_stats_snapshot(IpCam *ctx, IpCamStatsSnapshot *snapshot)
 {
     uint64_t now;
     uint64_t span_us;
@@ -304,7 +304,7 @@ void ipcam_get_stats_snapshot(IpCamCtx *ctx, IpCamStatsSnapshot *snapshot)
         pthread_mutex_unlock(&ctx->metrics.lock);
 }
 
-MediaResult ipcam_get_capture_source_stats(IpCamCtx *ctx,
+MediaResult ipcam_get_capture_source_stats(IpCam *ctx,
                                                    int source_idx,
                                                    MediaFrameSourceStats *stats)
 {
@@ -347,7 +347,7 @@ MediaResult ipcam_get_capture_source_stats(IpCamCtx *ctx,
 }
 
 MediaResult ipcam_get_video_pipeline_stats(
-    IpCamCtx *ctx,
+    IpCam *ctx,
     int stream_idx,
     IpCamVideoPipelineStats *stats)
 {

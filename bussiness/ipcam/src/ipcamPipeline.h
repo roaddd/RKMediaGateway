@@ -9,7 +9,7 @@
 #ifndef IPCAM_PIPELINE_H
 #define IPCAM_PIPELINE_H
 
-#include "ipcam.h"
+#include "ipcamInternal.h"
 
 #include "audioFrameSource.h"
 #include "mediaFrameSource.h"
@@ -68,7 +68,7 @@ typedef struct {
  * 直接等待 MediaFrameSource；音频编码线程直接阻塞等待 AudioFrameSource。
  */
 typedef struct {
-    IpCamCtx *ctx;                                   /* 所属 ipcam 上下文，生命周期由调用方管理。 */
+    IpCam *ctx;                                   /* 所属 ipcam 上下文，生命周期由调用方管理。 */
     IpCamRunState state;                             /* 编码过程中的运行状态和失败统计。 */
     IpCamVideoEncodeGroup video;                      /* 视频帧源引用、控制 eventfd 和 worker 线程资源。 */
     IpCamAudioEncodeGroup audio;                      /* 音频帧源引用、转换缓存和编码 worker。 */
@@ -94,7 +94,7 @@ typedef struct {
  * @return 0 成功，-1 失败。
  */
 int ipcam_pipeline_init(IpCamPipeline *pipeline,
-                                IpCamCtx *ctx,
+                                IpCam *ctx,
                                 ThreadMessageQueue *result_queue,
                                 MediaFrameSource *video_sources,
                                 AudioFrameSource *audio_source);

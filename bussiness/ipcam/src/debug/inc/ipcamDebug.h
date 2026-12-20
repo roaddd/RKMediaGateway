@@ -18,7 +18,7 @@ extern "C" {
  * shell 命令服务的初始化、启动和释放由 main 程序负责，本接口只注册
  * IpCam 相关命令。
  */
-int ipcam_debug_register_debug_commands(IpCamCtx *ctx);
+int ipcam_debug_register_debug_commands(IpCam *ctx);
 
 #ifdef __cplusplus
 }

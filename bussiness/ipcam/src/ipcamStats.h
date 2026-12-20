@@ -1,7 +1,7 @@
 #ifndef IPCAM_STATS_H
 #define IPCAM_STATS_H
 
-#include "ipcam.h"
+#include "ipcamInternal.h"
 
 #include <stdint.h>
 
@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-void ipcam_log_throughput_if_due(IpCamCtx *ctx);
+void ipcam_log_throughput_if_due(IpCam *ctx);
 
 #ifdef __cplusplus
 }

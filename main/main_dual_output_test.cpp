@@ -5,7 +5,7 @@ extern "C" {
 }
 
 int main() {
-    IpCamCtx ipcam;
+    IpCam *ipcam = NULL;
     IpCamConfig config = {0};
     int shell_ready = 0;
 
@@ -43,7 +43,8 @@ int main() {
         system_debug_init();
     }
 
-    if (ipcam_init(&ipcam, &config) < 0) {
+    ipcam = ipcam_create(&config);
+    if (!ipcam) {
         if (shell_ready) {
             debug_command_server_deinit();
         }
@@ -54,12 +55,12 @@ int main() {
         if (shell_ready) {
             debug_command_server_start();
         }
-        int ret = ipcam_run(&ipcam);
+        int ret = ipcam_run(ipcam);
         /* 调试线程退出后才能释放网关的控制通知资源。 */
         if (shell_ready) {
             debug_command_server_deinit();
         }
-        ipcam_deinit(&ipcam);
+        ipcam_destroy(ipcam);
         return ret;
     }
 }

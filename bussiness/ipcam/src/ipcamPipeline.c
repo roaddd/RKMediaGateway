@@ -73,7 +73,7 @@ static void pipeline_set_error(IpCamPipeline *pipeline)
     }
     pthread_mutex_lock(&pipeline->ret_lock);
     pipeline->ret = -1;
-    ipcam_stop(pipeline->ctx);
+    ipcam_request_stop(pipeline->ctx);
     pthread_mutex_unlock(&pipeline->ret_lock);
 }
 
@@ -657,7 +657,7 @@ static int video_worker_handle_control_event(IpCamPipeline *pipeline,
 /**
  * @brief 记录视频worker成功取得一帧输入。
  */
-static int video_worker_record_acquire(IpCamCtx *ctx, int stream_idx)
+static int video_worker_record_acquire(IpCam *ctx, int stream_idx)
 {
     MediaResult stats_ret = MEDIA_OK;
     int lock_ret = 0;
@@ -699,7 +699,7 @@ static int video_worker_record_acquire(IpCamCtx *ctx, int stream_idx)
 }
 
 /** @brief 记录一帧因当前编码流目标帧率较低而被主动门控丢弃。 */
-static int video_worker_record_frame_rate_gate_drop(IpCamCtx *ctx,
+static int video_worker_record_frame_rate_gate_drop(IpCam *ctx,
                                                     int stream_idx)
 {
     MediaResult stats_ret = MEDIA_OK;
@@ -748,7 +748,7 @@ static int video_worker_record_frame_rate_gate_drop(IpCamCtx *ctx,
  * 采集线程仍在发布、但旧帧来不及消费的数量。该指标与MPP耗时结合后，可用于
  * 判断sequence gap是否由同步编码形成的调度空洞引起。
  */
-static int video_worker_record_busy_overwrites(IpCamCtx *ctx,
+static int video_worker_record_busy_overwrites(IpCam *ctx,
                                                int stream_idx,
                                                const MediaFrameSourceStats *before,
                                                const MediaFrameSourceStats *after)
@@ -1196,7 +1196,7 @@ static void *audio_encode_thread_main(void *arg)
  * @description: 初始化 pipeline 的视频帧源引用、控制事件、音频帧源引用和同步状态。
  */
 int ipcam_pipeline_init(IpCamPipeline *pipeline,
-                                IpCamCtx *ctx,
+                                IpCam *ctx,
                                 ThreadMessageQueue *result_queue,
                                 MediaFrameSource *video_sources,
                                 AudioFrameSource *audio_source)

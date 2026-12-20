@@ -4,6 +4,7 @@
  */
 
 #include "ipcamDebug.h"
+#include "ipcamInternal.h"
 #include "ipcamConfigReport.h"
 #include "ipcamCapabilityAdapter.h"
 #include "../../ipcamPolicy.h"
@@ -236,7 +237,7 @@ static uint64_t ipcam_debug_now_us(void)
  */
 static int ipcam_shell_get_status(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     IpCamStatsSnapshot stats_snapshot = {0};
     IpCamAudioEncoderGroupStats audio_group_stats[IPCAM_MAX_AUDIO_ENCODER_GROUPS] = {{0}};
     MediaFrameSourceStats capture_stats[IPCAM_MAX_CAPTURE_SOURCES] = {{0}};
@@ -264,7 +265,7 @@ static int ipcam_shell_get_status(void *user_data, const char *input, char *outp
         return -1;
     }
 
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
     reply = output;
     reply[0] = '\0';
     ipcam_get_stats_snapshot(ctx, &stats_snapshot);
@@ -516,7 +517,7 @@ static int ipcam_shell_get_status(void *user_data, const char *input, char *outp
  */
 static int ipcam_shell_get_fps(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     MediaLightFpsState *state = NULL;
     char *reply = NULL;
     size_t offset = 0;
@@ -530,7 +531,7 @@ static int ipcam_shell_get_fps(void *user_data, const char *input, char *output)
         return -1;
     }
 
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
     state = &ctx->policy.light_fps;
     reply = output;
     reply[0] = '\0';
@@ -560,7 +561,7 @@ static int ipcam_shell_get_fps(void *user_data, const char *input, char *output)
  */
 static int ipcam_shell_set_fps(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     MediaLightFpsState *state = NULL;
     MediaVideoEncodeCapability video_capability = {0};
     MediaVideoCapabilityValidation video_validation = {0};
@@ -579,7 +580,7 @@ static int ipcam_shell_set_fps(void *user_data, const char *input, char *output)
         return -1;
     }
 
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
     state = &ctx->policy.light_fps;
     reply = output;
     reply[0] = '\0';
@@ -732,7 +733,7 @@ static int ipcam_shell_set_fps(void *user_data, const char *input, char *output)
  */
 static int ipcam_shell_set_bitrate(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     char *reply = NULL;
     char *stream_end = NULL;
     char *bitrate_end = NULL;
@@ -752,7 +753,7 @@ static int ipcam_shell_set_bitrate(void *user_data, const char *input, char *out
         return MEDIA_ERR_INVALID_PARAM;
     }
 
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
     reply = output;
     reply[0] = '\0';
     debug_command_reply_append(reply, &offset, "cmd=setBitrate\n");
@@ -869,7 +870,7 @@ static int ipcam_shell_set_bitrate(void *user_data, const char *input, char *out
  */
 static int ipcam_shell_get_isp(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     IspControllerStatus status = {0};
     char *reply = NULL;
     size_t offset = 0;
@@ -884,7 +885,7 @@ static int ipcam_shell_get_isp(void *user_data, const char *input, char *output)
         return -1;
     }
 
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
     reply = output;
     reply[0] = '\0';
     debug_command_reply_append(reply, &offset, "cmd=getIsp\n");
@@ -938,7 +939,7 @@ static int ipcam_shell_get_isp(void *user_data, const char *input, char *output)
  */
 static int ipcam_shell_get_adapt(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     MediaAdaptCtrlState state = {0};
     MediaLightFpsState light_state = {0};
     MediaVideoEncodeParams *params = NULL;
@@ -962,7 +963,7 @@ static int ipcam_shell_get_adapt(void *user_data, const char *input, char *outpu
         return -1;
     }
 
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
     reply = output;
     reply[0] = '\0';
     if (ctx->metrics.lock_ready)
@@ -1063,7 +1064,7 @@ static int ipcam_shell_get_adapt(void *user_data, const char *input, char *outpu
  */
 static int ipcam_shell_get_capability(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     const IpCamStreamConfig *stream = NULL;
     MediaVideoEncodeCapability capability = {0};
     MediaVideoCapabilityValidation validation = {0};
@@ -1081,7 +1082,7 @@ static int ipcam_shell_get_capability(void *user_data, const char *input, char *
         return -1;
     }
 
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
     reply = output;
     reply[0] = '\0';
 
@@ -1158,7 +1159,7 @@ static int ipcam_shell_get_capability(void *user_data, const char *input, char *
  */
 static int ipcam_shell_get_config(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     MediaResult result = MEDIA_OK;
 
     (void)input;
@@ -1168,7 +1169,7 @@ static int ipcam_shell_get_config(void *user_data, const char *input, char *outp
                   user_data, (void *)output);
         return MEDIA_ERR_INVALID_PARAM;
     }
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
 
     /* 命令分发只负责取配置；报告布局、脱敏及容量校验集中在独立格式化模块。 */
     result = ipcam_debug_format_config(&ctx->config, output, debug_command_MAX_REPLY_SIZE);
@@ -1183,7 +1184,7 @@ static int ipcam_shell_get_config(void *user_data, const char *input, char *outp
  */
 static int ipcam_shell_get_encoder(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     MppEncoderCtx *encoder = NULL;
     MediaVideoEncodeParams params = {0};
     MppEncoderRealtimeParams realtime_params = {0};
@@ -1202,7 +1203,7 @@ static int ipcam_shell_get_encoder(void *user_data, const char *input, char *out
         return MEDIA_ERR_INVALID_PARAM;
     }
 
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
     reply = output;
     reply[0] = '\0';
     debug_command_reply_append(reply, &offset, "cmd=getEncoder\n");
@@ -1265,7 +1266,7 @@ static int ipcam_shell_get_encoder(void *user_data, const char *input, char *out
  */
 static int ipcam_shell_get_pacer(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     MediaOutputPacerStats stats = {0};
     MediaOutputStats output_stats = {0};
     MediaOutputPacerClientStats *client = NULL;
@@ -1284,7 +1285,7 @@ static int ipcam_shell_get_pacer(void *user_data, const char *input, char *outpu
         return MEDIA_ERR_INVALID_PARAM;
     }
 
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
     reply = output;
     reply[0] = '\0';
     debug_command_reply_append(reply, &offset, "cmd=getPacer\n");
@@ -1361,7 +1362,7 @@ static int ipcam_shell_get_pacer(void *user_data, const char *input, char *outpu
  */
 static int ipcam_shell_get_rtp_rate(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     MediaOutputPacerStats stats = {0};
     MediaOutputStats output_stats = {0};
     MediaOutputPacerClientStats *client = NULL;
@@ -1380,7 +1381,7 @@ static int ipcam_shell_get_rtp_rate(void *user_data, const char *input, char *ou
         return MEDIA_ERR_INVALID_PARAM;
     }
 
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
     reply = output;
     reply[0] = '\0';
     debug_command_reply_append(reply, &offset, "cmd=getRtpRate\n");
@@ -1455,7 +1456,7 @@ static int ipcam_shell_get_rtp_rate(void *user_data, const char *input, char *ou
  */
 static int ipcam_shell_set_adapt_policy(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     char policy[32] = {0};
     char value[32] = {0};
     char *reply = NULL;
@@ -1471,7 +1472,7 @@ static int ipcam_shell_set_adapt_policy(void *user_data, const char *input, char
         return -1;
     }
 
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
     reply = output;
     reply[0] = '\0';
     debug_command_reply_append(reply, &offset, "cmd=setAdaptPolicy\n");
@@ -1531,7 +1532,7 @@ static int ipcam_shell_set_adapt_policy(void *user_data, const char *input, char
  */
 static int ipcam_shell_inject_rtcp(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     MediaAdaptNetworkState *network = NULL;
     char *reply = NULL;
     size_t offset = 0;
@@ -1549,7 +1550,7 @@ static int ipcam_shell_inject_rtcp(void *user_data, const char *input, char *out
         return -1;
     }
 
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
     reply = output;
     reply[0] = '\0';
     debug_command_reply_append(reply, &offset, "cmd=injectRtcp\n");
@@ -1599,7 +1600,7 @@ static int ipcam_shell_inject_rtcp(void *user_data, const char *input, char *out
  */
 static int ipcam_shell_clear_rtcp(void *user_data, const char *input, char *output)
 {
-    IpCamCtx *ctx = NULL;
+    IpCam *ctx = NULL;
     MediaAdaptNetworkState *network = NULL;
     char target[32] = {0};
     char *end = NULL;
@@ -1618,7 +1619,7 @@ static int ipcam_shell_clear_rtcp(void *user_data, const char *input, char *outp
         return -1;
     }
 
-    ctx = (IpCamCtx *)user_data;
+    ctx = (IpCam *)user_data;
     reply = output;
     reply[0] = '\0';
     debug_command_reply_append(reply, &offset, "cmd=clearRtcp\n");
@@ -1683,7 +1684,7 @@ static int ipcam_shell_clear_rtcp(void *user_data, const char *input, char *outp
 /**
  * @description: 注册 ipcam 相关 shell 调试命令。
  */
-int ipcam_debug_register_debug_commands(IpCamCtx *ctx)
+int ipcam_debug_register_debug_commands(IpCam *ctx)
 {
     if (!ctx)
     {

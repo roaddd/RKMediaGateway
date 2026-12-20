@@ -1,7 +1,7 @@
 #ifndef IPCAM_POLICY_H
 #define IPCAM_POLICY_H
 
-#include "ipcam.h"
+#include "ipcamInternal.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -11,7 +11,7 @@ extern "C" {
  * 按策略评估周期刷新运行期自适应目标。
  * 该函数只计算融合后的目标帧率、编码参数和 pacing rate，不直接操作硬件或输出协议。
  */
-void ipcam_refresh_adaptive_policy_targets_if_due(IpCamCtx *ctx);
+void ipcam_refresh_adaptive_policy_targets_if_due(IpCam *ctx);
 
 #define IPCAM_ADAPTIVE_REASON_CAPACITY 192 /* 保持现有策略说明最大长度。 */
 
