@@ -129,7 +129,8 @@ write_interval() {
 # 按采样区间时长加权，避免采样间隔略有波动时改变平均值。
 # 汇总保留有效采样次数和覆盖时长，便于辨认短时存活的线程。
 write_summary() {
-    printf 'rank\tavg_cpu_one_core_pct\tpeak_cpu_one_core_pct\ttid\tstart_ticks\tsamples\tcovered_s\tthread_name\n' +        >"$summary" || return 1
+    printf 'rank\tavg_cpu_one_core_pct\tpeak_cpu_one_core_pct\ttid\tstart_ticks\tsamples\tcovered_s\tthread_name\n' \
+        >"$summary" || return 1
     tab=$(printf '\t')
     awk -F '\t' '
         NR > 1 {
