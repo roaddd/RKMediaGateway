@@ -23,7 +23,6 @@ int main() {
     config.video.encode.h264_profile = 100;
     config.video.encode.h264_level = 40;
     config.video.encode.h264_cabac_en = 1;
-    config.system.record.flush_interval_frames = 30;
 
     /* RTSP side exposes the live stream for local player validation. */
     config.output.rtsp.session_name = "live";
