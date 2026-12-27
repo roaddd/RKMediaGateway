@@ -1,4 +1,5 @@
 #include "mppEncoder.h"
+#include "mediaHevc.h"
 #include "commonDef.h"
 #include "logger.h"
 #include "mpp_meta.h"
@@ -34,6 +35,18 @@ static void mpp_log_error(const char *msg, MPP_RET ret) {
 }
 
 /**
+ * @brief 根据 SDK 的帧内元数据判定 H.264 关键帧。
+ * @param packet SDK 编码输出包。
+ * @return 已标记帧内编码时为 1，否则为 0。
+ */
+static int avc_packet_is_keyframe(MppPacket packet)
+{
+    RK_S32 intra = 0;
+    MppMeta meta = mpp_packet_get_meta(packet);
+    return meta && mpp_meta_get_s32(meta, KEY_OUTPUT_INTRA, &intra) == MPP_OK && intra != 0;
+}
+
+/**
  * @description: 确保编码输出缓存空间足够
  * @param {MppEncoderCtx *} enc
  * @param {size_t} need_size
@@ -53,6 +66,152 @@ static int ensure_packet_cache(MppEncoderCtx *enc, size_t need_size) {
 
     enc->output.packet_cache = new_buf;
     enc->output.packet_cache_size = need_size;
+    return 0;
+}
+
+/**
+ * @brief 同步读取 SDK 提供的 HEVC 参数集。
+ * @param enc 已完成 SET_CFG、尚未提交首帧的编码实例。
+ * @return 三种参数集均有效时为 0，SDK 调用或解析失败为 -1。
+ */
+static int cache_mpp_hevc_header(MppEncoderCtx *enc)
+{
+    uint8_t data[MEDIA_HEVC_CONFIG_MAX];
+    MppPacket packet = NULL;
+    MPP_RET ret = mpp_packet_init(&packet, data, sizeof(data));
+    if (ret != MPP_OK) {
+        mpp_log_error("MPP HEVC header packet initialization failed", ret);
+        return -1;
+    }
+    mpp_packet_set_length(packet, 0);
+    ret = enc->mpp.mpi->control(enc->mpp.ctx, MPP_ENC_GET_HDR_SYNC, packet);
+    size_t size = mpp_packet_get_length(packet);
+    const uint8_t *start = mpp_packet_get_pos(packet);
+    int parsed = -1;
+    if (ret == MPP_OK && start && size > 0 && size <= sizeof(data)) {
+        size_t offset = 0;
+        MediaHevcNal nal;
+        while ((parsed = media_hevc_next_nal(start, size, &offset, &nal)) > 0) {
+            if (media_hevc_update_config(&enc->output.hevc, &nal) < 0) {
+                parsed = -1;
+                break;
+            }
+        }
+    }
+    mpp_packet_deinit(&packet);
+    if (parsed != 0 || !media_hevc_config_ready(&enc->output.hevc)) {
+        LOG_ERROR("MPP HEVC header query failed ret=%d bytes=%zu", ret, size);
+        return -1;
+    }
+    return 0;
+}
+
+/**
+ * @brief 将缓存的 VPS、SPS、PPS 按 Annex-B 顺序写入调用方缓冲。
+ * @param enc 已初始化的 HEVC 编码实例。
+ * @param data 输出缓冲。
+ * @param capacity 输出缓冲容量。
+ * @param[out] length 成功时写入的字节数。
+ * @return 成功为 0，缓存未就绪、参数错误或容量不足为 -1。
+ */
+int mpp_encoder_get_hevc_header(const MppEncoderCtx *enc, uint8_t *data, size_t capacity, size_t *length)
+{
+    if (!enc || enc->codec != MEDIA_CODEC_H265 || !data || !length ||
+        !media_hevc_config_ready(&enc->output.hevc)) {
+        LOG_ERROR("MPP HEVC header export requires a valid cache and output buffer");
+        return -1;
+    }
+    static const uint8_t start_code[] = {0, 0, 0, 1};
+    size_t offset = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        const MediaHevcParameterSet *set = &enc->output.hevc.sets[i];
+        if (sizeof(start_code) + set->size > capacity - offset) {
+            LOG_ERROR("MPP HEVC header output too small capacity=%zu written=%zu set=%u bytes=%zu",
+                      capacity, offset, i, set->size);
+            return -1;
+        }
+        memcpy(data + offset, start_code, sizeof(start_code));
+        offset += sizeof(start_code);
+        memcpy(data + offset, set->data, set->size);
+        offset += set->size;
+    }
+    *length = offset;
+    return 0;
+}
+
+/**
+ * @brief 将 SDK 输出保存到稳定缓存，两种 NV12 输入模式共用此路径。
+ * @details SDK 的 GET_HDR_SYNC 可能令紧随其后的 IDR 省略内嵌头。此处将完整参数集放回
+ * IDR，并保留前导 AUD 作为访问单元的首个 NAL，保证输出和录像可从同一个包恢复。
+ * @param enc 持有参数集及稳定输出缓存的编码实例。
+ * @param packet 用于读取 AVC 关键帧标记的 SDK 包。
+ * @param data 借用的编码包字节。
+ * @param size 编码包字节数。
+ * @param[out] keyframe 可选的关键帧输出标志。
+ * @param[out] copied 最终缓存长度，包括补齐的参数集。
+ * @return 成功为 0，解析、容量或分配失败为 -1。
+ */
+static int copy_encoded_packet(MppEncoderCtx *enc, MppPacket packet, const uint8_t *data,
+                               size_t size, int *keyframe, size_t *copied)
+{
+    size_t header_size = 0;   /* 为保持 IDR 独立可解码而额外插入的字节数。 */
+    size_t insert_offset = 0; /* 保留前导 AUD 后的插入位置，无 AUD 时从包首插入。 */
+    int idr = 0;
+    if (enc->codec == MEDIA_CODEC_H265) {
+        size_t offset = 0;
+        MediaHevcNal nal, sets[3] = {{0}};
+        unsigned mask = 0;
+        int parsed;
+        while (offset < size) {
+            int first = offset == 0;
+            parsed = media_hevc_next_nal(data, size, &offset, &nal);
+            if (parsed <= 0)
+                return -1;
+            if (first && nal.type == MEDIA_HEVC_AUD)
+                insert_offset = offset;
+            if (nal.type >= MEDIA_HEVC_VPS && nal.type <= MEDIA_HEVC_PPS) {
+                unsigned slot = nal.type - MEDIA_HEVC_VPS;
+                if (nal.size < 3 || nal.size > MEDIA_HEVC_PARAMETER_SET_MAX) {
+                    LOG_ERROR("MPP HEVC invalid parameter set type=%u bytes=%zu", nal.type, nal.size);
+                    return -1;
+                }
+                sets[slot] = nal;
+                mask |= 1u << slot;
+            }
+            idr |= nal.type == MEDIA_HEVC_IDR_W_RADL || nal.type == MEDIA_HEVC_IDR_N_LP;
+        }
+        /* 只在完整访问单元解析成功后更新参数集，避免损坏的包改变缓存。 */
+        for (unsigned i = 0; i < 3; ++i) {
+            if (sets[i].data && media_hevc_update_config(&enc->output.hevc, &sets[i]) < 0)
+                return -1;
+        }
+        /* 三个位分别表示 VPS、SPS、PPS。缺失任一时补齐整组，确保依赖顺序。 */
+        const unsigned all_parameter_sets = (1u << 3) - 1;
+        if (idr && mask != all_parameter_sets) {
+            for (unsigned i = 0; i < 3; ++i)
+                header_size += 4 + enc->output.hevc.sets[i].size;
+        }
+    } else if (keyframe) {
+        idr = avc_packet_is_keyframe(packet);
+    }
+    if (header_size > SIZE_MAX - size) {
+        LOG_ERROR("MPP video packet size overflow data=%zu header=%zu", size, header_size);
+        return -1;
+    }
+    if (ensure_packet_cache(enc, size + header_size) != 0)
+        return -1;
+    uint8_t *output = enc->output.packet_cache;
+    if (header_size) {
+        if (mpp_encoder_get_hevc_header(enc, output + insert_offset, header_size, &header_size) != 0)
+            return -1;
+        memcpy(output, data, insert_offset);
+    } else {
+        insert_offset = 0;
+    }
+    memcpy(output + insert_offset + header_size, data + insert_offset, size - insert_offset);
+    if (keyframe)
+        *keyframe = idr;
+    *copied = size + header_size;
     return 0;
 }
 
@@ -134,7 +293,16 @@ int mpp_encoder_init(MppEncoderCtx *enc, int width, int height, int fps, int bit
         rc_mode = MPP_ENCODER_RC_MODE_CBR;
     }
 
+    MediaCodecType codec = options ? options->codec : MEDIA_CODEC_NONE;
+    if (codec == MEDIA_CODEC_NONE)
+        codec = MEDIA_CODEC_H264;
+    if (codec != MEDIA_CODEC_H264 && codec != MEDIA_CODEC_H265) {
+        LOG_ERROR("mpp_encoder_init: unsupported codec=%d", codec);
+        return -1;
+    }
+    const MppCodingType coding = codec == MEDIA_CODEC_H265 ? MPP_VIDEO_CodingHEVC : MPP_VIDEO_CodingAVC;
     memset(enc, 0, sizeof(*enc));
+    enc->codec = codec;
     enc->input.width = width;
     enc->input.height = height;
     enc->input.hor_stride = (options && options->input_hor_stride > 0) ? options->input_hor_stride : MPP_ALIGN(width, 16);
@@ -167,14 +335,14 @@ int mpp_encoder_init(MppEncoderCtx *enc, int width, int height, int fps, int bit
     enc->qp.current.qp_max_step = enc->qp.base.qp_max_step;
     enc->runtime.pts = 0;
 
-    // 1) 创建编码上下文并初始化为 H264 编码器。
+    // 1) 每个 MPP 上下文固定一种编码，主、子码流可以各自选择。
     MPP_RET ret = mpp_create(&enc->mpp.ctx, &enc->mpp.mpi);
     if (ret != MPP_OK) {
         mpp_log_error("mpp_create failed", ret);
         return -1;
     }
 
-    ret = mpp_init(enc->mpp.ctx, MPP_CTX_ENC, MPP_VIDEO_CodingAVC);
+    ret = mpp_init(enc->mpp.ctx, MPP_CTX_ENC, coding);
     if (ret != MPP_OK) {
         mpp_log_error("mpp_init failed", ret);
         mpp_destroy(enc->mpp.ctx);
@@ -182,7 +350,7 @@ int mpp_encoder_init(MppEncoderCtx *enc, int width, int height, int fps, int bit
         return -1;
     }
 
-    // 2) 读取默认配置后覆盖关键参数（输入格式、码率控制、H264 细节）。
+    // 2) 从 SDK 默认值应用共用的输入、码控参数，再设置各编码的 SPS 参数。
     mpp_enc_cfg_init(&enc->mpp.cfg);
     ret = enc->mpp.mpi->control(enc->mpp.ctx, MPP_ENC_GET_CFG, enc->mpp.cfg);
     if (ret != MPP_OK) {
@@ -230,14 +398,30 @@ int mpp_encoder_init(MppEncoderCtx *enc, int width, int height, int fps, int bit
             mpp_enc_cfg_set_s32(enc->mpp.cfg, "rc:qp_max_step", enc->qp.current.qp_max_step);
         }
     }
-    mpp_enc_cfg_set_s32(enc->mpp.cfg, "codec:type", MPP_VIDEO_CodingAVC); /* 表示MppEncCodecCfg对应的协议类型，需要与MppCtx初始化函数mpp_init的参数一致 */
-    // 低延时思路：
-    // RTSP 推流链路按 Annex-B 拆 NALU 发包，强制编码器输出 Annex-B，
-    // 避免格式不一致导致的解析/重组等待。
-    mpp_enc_cfg_set_s32(enc->mpp.cfg, "h264:stream_type", 0);
-    mpp_enc_cfg_set_s32(enc->mpp.cfg, "h264:profile", h264_profile); /* SPS中的profile_idc参数 */
-    mpp_enc_cfg_set_s32(enc->mpp.cfg, "h264:level", h264_level); /* SPS中的level_idc参数 */
-    mpp_enc_cfg_set_s32(enc->mpp.cfg, "h264:cabac_en", h264_cabac_en);
+    ret = mpp_enc_cfg_set_s32(enc->mpp.cfg, "codec:type", coding);
+    if (ret != MPP_OK) {
+        mpp_log_error("MPP codec:type failed", ret);
+        mpp_encoder_deinit(enc);
+        return -1;
+    }
+    if (codec == MEDIA_CODEC_H265) {
+        /* SDK 的 HEVC 输出已经使用 Annex-B。拒绝缺少 HEVC 配置键的 SDK。 */
+        int profile = options->h265_profile ? options->h265_profile : 1;
+        int level = options->h265_level ? options->h265_level : 123;
+        ret = mpp_enc_cfg_set_s32(enc->mpp.cfg, "h265:profile", profile);
+        if (ret == MPP_OK)
+            ret = mpp_enc_cfg_set_s32(enc->mpp.cfg, "h265:level", level);
+        if (ret != MPP_OK) {
+            mpp_log_error("MPP HEVC profile/level setup failed", ret);
+            mpp_encoder_deinit(enc);
+            return -1;
+        }
+    } else {
+        mpp_enc_cfg_set_s32(enc->mpp.cfg, "h264:stream_type", 0); /* Annex-B */
+        mpp_enc_cfg_set_s32(enc->mpp.cfg, "h264:profile", h264_profile);
+        mpp_enc_cfg_set_s32(enc->mpp.cfg, "h264:level", h264_level);
+        mpp_enc_cfg_set_s32(enc->mpp.cfg, "h264:cabac_en", h264_cabac_en);
+    }
 
     ret = enc->mpp.mpi->control(enc->mpp.ctx, MPP_ENC_SET_CFG, enc->mpp.cfg);
     if (ret != MPP_OK) {
@@ -246,11 +430,15 @@ int mpp_encoder_init(MppEncoderCtx *enc, int width, int height, int fps, int bit
         return -1;
     }
 
-    // 每个 IDR 前输出 SPS/PPS，便于后续 RTSP/网络场景中途加入观看端。
+    // 每个 IDR 前输出参数集（HEVC 还包含 VPS），便于中途加入和断线恢复。
     MppEncHeaderMode header_mode = MPP_ENC_HEADER_MODE_EACH_IDR;
     ret = enc->mpp.mpi->control(enc->mpp.ctx, MPP_ENC_SET_HEADER_MODE, &header_mode);
     if (ret != MPP_OK) {
         mpp_log_error("MPP_ENC_SET_HEADER_MODE failed", ret);
+        mpp_encoder_deinit(enc);
+        return -1;
+    }
+    if (codec == MEDIA_CODEC_H265 && cache_mpp_hevc_header(enc) != 0) {
         mpp_encoder_deinit(enc);
         return -1;
     }
@@ -302,13 +490,13 @@ int mpp_encoder_init(MppEncoderCtx *enc, int width, int height, int fps, int bit
 }
 
 /**
- * @description: 编码一帧原始图像为 H264 数据
+ * @description: 编码一帧原始图像为 H.264 或 HEVC Annex-B 访问单元。
  * @param {MppEncoderCtx *} enc
  * @param {const uint8_t *} nv12_data
  * @param {size_t} nv12_len
  * @param {uint64_t} frame_id
- * @param {uint8_t **} h264_data
- * @param {size_t *} h264_len
+ * @param {uint8_t **} encoded_data
+ * @param {size_t *} encoded_size
  * @param {int *} is_key_frame
  * @param {uint64_t *} encode_start_ts_us
  * @param {uint64_t *} encode_done_ts_us
@@ -318,8 +506,8 @@ int mpp_encoder_encode_frame(MppEncoderCtx *enc,
                              const uint8_t *nv12_data,
                              size_t nv12_len,
                              uint64_t frame_id,
-                             uint8_t **h264_data,
-                             size_t *h264_len,
+                             uint8_t **encoded_data,
+                             size_t *encoded_size,
                              int *is_key_frame,
                              uint64_t *encode_start_ts_us,
                              uint64_t *encode_done_ts_us,
@@ -332,13 +520,13 @@ int mpp_encoder_encode_frame(MppEncoderCtx *enc,
         memset(timing, 0, sizeof(*timing));
     }
 
-    if (!enc || !enc->mpp.ctx || !nv12_data || !h264_data || !h264_len) {
-        LOG_ERROR("mpp_encoder_encode_frame failed: invalid args enc=%p ctx=%p nv12=%p h264_data=%p h264_len=%p",
+    if (!enc || !enc->mpp.ctx || !nv12_data || !encoded_data || !encoded_size) {
+        LOG_ERROR("mpp_encoder_encode_frame failed: invalid args enc=%p ctx=%p nv12=%p encoded_data=%p encoded_size=%p",
                   (void *)enc,
                   enc ? (void *)enc->mpp.ctx : NULL,
                   (const void *)nv12_data,
-                  (void *)h264_data,
-                  (void *)h264_len);
+                  (void *)encoded_data,
+                  (void *)encoded_size);
         return -1;
     }
 
@@ -446,8 +634,8 @@ int mpp_encoder_encode_frame(MppEncoderCtx *enc,
     if (!packet) {
         // 编码器还未产出数据（例如缓存阶段），不是硬错误。
         LOG_WARN("mpp encode poll timeout frame=%" PRIu64 ", dropping frame", frame_id);
-        *h264_data = NULL;
-        *h264_len = 0;
+        *encoded_data = NULL;
+        *encoded_size = 0;
         if (is_key_frame) {
             *is_key_frame = 0;
         }
@@ -461,39 +649,26 @@ int mpp_encoder_encode_frame(MppEncoderCtx *enc,
     void *packet_pos = mpp_packet_get_pos(packet);
     if (!packet_pos || packet_len == 0) {
         mpp_packet_deinit(&packet);
-        *h264_data = NULL;
-        *h264_len = 0;
+        *encoded_data = NULL;
+        *encoded_size = 0;
         if (is_key_frame) {
             *is_key_frame = 0;
         }
         return 0;
     }
 
-    if (ensure_packet_cache(enc, packet_len) != 0) {
-        LOG_ERROR("mpp_encoder_encode_frame failed: ensure packet cache len=%zu", packet_len);
+    stage_start_us = get_now_us();
+    if (copy_encoded_packet(enc, packet, packet_pos, packet_len, is_key_frame, encoded_size) != 0) {
+        LOG_ERROR("mpp_encoder_encode_frame failed: copy packet len=%zu", packet_len);
         mpp_packet_deinit(&packet);
         return -1;
     }
 
-    // 把 MPP packet 拷贝到可复用缓存，返回给上层写文件/推流。
-    stage_start_us = get_now_us();
-    memcpy(enc->output.packet_cache, packet_pos, packet_len);
     stage_end_us = get_now_us();
     if (timing) {
         timing->encoder_packet_copy_us = stage_end_us - stage_start_us;
     }
-    *h264_data = enc->output.packet_cache;
-    *h264_len = packet_len;
-
-    if (is_key_frame) {
-        RK_S32 intra = 0;
-        MppMeta meta = mpp_packet_get_meta(packet);
-        if (meta && mpp_meta_get_s32(meta, KEY_OUTPUT_INTRA, &intra) == MPP_OK) {
-            *is_key_frame = (intra != 0) ? 1 : 0;
-        } else {
-            *is_key_frame = 0;
-        }
-    }
+    *encoded_data = enc->output.packet_cache;
 
     mpp_packet_deinit(&packet);
     if (timing) {
@@ -503,7 +678,7 @@ int mpp_encoder_encode_frame(MppEncoderCtx *enc,
 }
 
 /**
- * @description: 使用外部 DMA-BUF 作为 MPP NV12 输入，编码一帧 Annex-B H264 数据。
+ * @description: 使用外部 DMA-BUF 作为 MPP NV12 输入，输出本编码实例的 Annex-B 访问单元。
  *
  * 逻辑说明：
  * 1. 校验外部 DMA-BUF 至少能覆盖当前 MPP frame 按 stride 计算出的输入尺寸。
@@ -525,8 +700,8 @@ int mpp_encoder_encode_frame(MppEncoderCtx *enc,
  * @param {int} dmabuf_fd 上游导出的 DMA-BUF fd。
  * @param {size_t} dmabuf_size 外部 DMA-BUF 的完整容量。
  * @param {uint64_t} frame_id 当前采集帧号，仅用于错误日志和链路定位。
- * @param {uint8_t **} h264_data 输出 Annex-B H264 缓存地址，由 encoder 内部持有。
- * @param {size_t *} h264_len 输出 H264 数据长度。
+ * @param {uint8_t **} encoded_data Annex-B 缓存地址，由编码器持有，下次编码可覆盖。
+ * @param {size_t *} encoded_size 输出访问单元的字节数。
  * @param {int *} is_key_frame 输出是否关键帧；可传 NULL。
  * @param {uint64_t *} encode_start_ts_us 输出提交编码前的单调时钟时间；可传 NULL。
  * @param {uint64_t *} encode_done_ts_us 输出取包完成后的单调时钟时间；可传 NULL。
@@ -537,8 +712,8 @@ int mpp_encoder_encode_dmabuf(MppEncoderCtx *enc,
                               int dmabuf_fd,
                               size_t dmabuf_size,
                               uint64_t frame_id,
-                              uint8_t **h264_data,
-                              size_t *h264_len,
+                              uint8_t **encoded_data,
+                              size_t *encoded_size,
                               int *is_key_frame,
                               uint64_t *encode_start_ts_us,
                               uint64_t *encode_done_ts_us,
@@ -553,7 +728,7 @@ int mpp_encoder_encode_dmabuf(MppEncoderCtx *enc,
     MPP_RET ret;
 
     if (timing) memset(timing, 0, sizeof(*timing));
-    if (!enc || !enc->mpp.ctx || dmabuf_fd < 0 || !h264_data || !h264_len) {
+    if (!enc || !enc->mpp.ctx || dmabuf_fd < 0 || !encoded_data || !encoded_size) {
         LOG_ERROR("mpp_encoder_encode_dmabuf failed: invalid args enc=%p ctx=%p fd=%d",
                   (void *)enc,
                   enc ? (void *)enc->mpp.ctx : NULL,
@@ -639,8 +814,8 @@ int mpp_encoder_encode_dmabuf(MppEncoderCtx *enc,
     }
     if (!packet) {
         LOG_WARN("mpp encode dmabuf poll timeout frame=%" PRIu64 ", dropping frame", frame_id);
-        *h264_data = NULL;
-        *h264_len = 0;
+        *encoded_data = NULL;
+        *encoded_size = 0;
         if (is_key_frame) *is_key_frame = 0;
         if (timing) timing->encode_frame_total_us = get_now_us() - total_start_us;
         mpp_frame_set_buffer(enc->input.frame, enc->input.frame_buffer);
@@ -652,29 +827,22 @@ int mpp_encoder_encode_dmabuf(MppEncoderCtx *enc,
         size_t packet_len = (size_t)mpp_packet_get_length(packet);
         void *packet_pos = mpp_packet_get_pos(packet);
         if (!packet_pos || packet_len == 0) {
-            *h264_data = NULL;
-            *h264_len = 0;
+            *encoded_data = NULL;
+            *encoded_size = 0;
             if (is_key_frame) *is_key_frame = 0;
             goto done;
         }
         /*
          * packet 由 MPP 管理，函数返回前会 deinit。把编码后的码流拷到
-         * enc->output.packet_cache，保证 h264_data 返回给上层后仍有效。
+         * enc->output.packet_cache，保证 encoded_data 返回给上层后仍有效。
          * 这不是原始 NV12 输入帧拷贝，不影响 V4L2 -> MPP 的零拷贝目标。
          */
-        if (ensure_packet_cache(enc, packet_len) != 0)
-            goto fail;
         stage_start_us = get_now_us();
-        memcpy(enc->output.packet_cache, packet_pos, packet_len);
+        if (copy_encoded_packet(enc, packet, packet_pos, packet_len, is_key_frame, encoded_size) != 0)
+            goto fail;
         stage_end_us = get_now_us();
         if (timing) timing->encoder_packet_copy_us = stage_end_us - stage_start_us;
-        *h264_data = enc->output.packet_cache;
-        *h264_len = packet_len;
-    }
-    if (is_key_frame) {
-        RK_S32 intra = 0;
-        MppMeta meta = mpp_packet_get_meta(packet);
-        *is_key_frame = (meta && mpp_meta_get_s32(meta, KEY_OUTPUT_INTRA, &intra) == MPP_OK && intra != 0) ? 1 : 0;
+        *encoded_data = enc->output.packet_cache;
     }
 
 done:
@@ -907,9 +1075,15 @@ int mpp_encoder_query_realtime_params(MppEncoderCtx *enc, MppEncoderRealtimePara
     READ_MPP_CFG_INT("rc:qp_min_i", qp_min_i);
     READ_MPP_CFG_INT("rc:qp_max_i", qp_max_i);
     READ_MPP_CFG_INT("rc:qp_max_step", qp_max_step);
-    READ_MPP_CFG_INT("h264:profile", h264_profile);
-    READ_MPP_CFG_INT("h264:level", h264_level);
-    READ_MPP_CFG_INT("h264:cabac_en", h264_cabac_en);
+    params->codec = enc->codec;
+    if (enc->codec == MEDIA_CODEC_H265) {
+        READ_MPP_CFG_INT("h265:profile", h265_profile);
+        READ_MPP_CFG_INT("h265:level", h265_level);
+    } else {
+        READ_MPP_CFG_INT("h264:profile", h264_profile);
+        READ_MPP_CFG_INT("h264:level", h264_level);
+        READ_MPP_CFG_INT("h264:cabac_en", h264_cabac_en);
+    }
 
 #undef READ_MPP_CFG_INT
 

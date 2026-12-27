@@ -32,6 +32,18 @@ static const MediaVideoEncodeCapability g_h264_capability = {
     MEDIA_CAPABILITY_CONFIDENCE_PROVISIONAL
 };
 
+/* 两种编码共用 RK3568 视频编码资源。混合组合测量之前使用同一保守预算。 */
+static const MediaVideoEncodeCapability g_h265_capability = {
+    MEDIA_CODEC_H265,
+    RK3568_PROVISIONAL_MAX_ENCODER_INSTANCES,
+    RK3568_PROVISIONAL_MAX_WIDTH,
+    RK3568_PROVISIONAL_MAX_HEIGHT,
+    RK3568_PROVISIONAL_MAX_SINGLE_STREAM_FPS,
+    RK3568_PROVISIONAL_MAX_PIXELS_PER_SECOND,
+    0,
+    MEDIA_CAPABILITY_CONFIDENCE_PROVISIONAL
+};
+
 /**
  * @brief 初始化校验结果，确保任何提前返回都带有稳定的默认字段。
  */
@@ -98,13 +110,13 @@ MediaResult media_capability_get_video_encode(
         fprintf(stderr, "[ERROR] media capability query failed: output is null\n");
         return MEDIA_ERR_INVALID_PARAM;
     }
-    if (codec != MEDIA_CODEC_H264) {
+    if (codec != MEDIA_CODEC_H264 && codec != MEDIA_CODEC_H265) {
         fprintf(stderr, "[ERROR] media capability query failed: unsupported codec=%d\n", codec);
         memset(capability, 0, sizeof(*capability));
         return MEDIA_ERR_UNSUPPORTED;
     }
 
-    *capability = g_h264_capability;
+    *capability = codec == MEDIA_CODEC_H265 ? g_h265_capability : g_h264_capability;
     return MEDIA_OK;
 }
 
@@ -140,7 +152,7 @@ MediaResult media_capability_validate_video_encode(
             validation->rejected_stream_index = (int)stream_index;
             return MEDIA_ERR_INVALID_CONFIG;
         }
-        if (stream->codec != g_h264_capability.codec) {
+        if (stream->codec != MEDIA_CODEC_H264 && stream->codec != MEDIA_CODEC_H265) {
             validation->code = MEDIA_VIDEO_CAPABILITY_UNSUPPORTED_CODEC;
             validation->rejected_stream_index = (int)stream_index;
             return MEDIA_ERR_UNSUPPORTED;

@@ -45,7 +45,9 @@ static MediaResult build_video_requirements(
     for (stream_index = 0; stream_index < video_config->stream_count; ++stream_index)
     {
         requirements[stream_index].enabled = video_config->streams[stream_index].enabled;
-        requirements[stream_index].codec = MEDIA_CODEC_H264;
+        requirements[stream_index].codec = video_config->streams[stream_index].codec;
+        if (requirements[stream_index].codec == MEDIA_CODEC_NONE)
+            requirements[stream_index].codec = MEDIA_CODEC_H264;
         requirements[stream_index].width = video_config->streams[stream_index].width;
         requirements[stream_index].height = video_config->streams[stream_index].height;
         requirements[stream_index].fps = video_config->streams[stream_index].fps;
@@ -55,6 +57,13 @@ static MediaResult build_video_requirements(
     return MEDIA_OK;
 }
 
+/**
+ * @brief 按各流实际编码评估单路限制和共享编码预算。
+ * @param video_config 视频配置，含启用状态和每路编码类型。
+ * @param[out] capability 用于报告的能力条目，包含 HEVC 时采用 HEVC 条目。
+ * @param[out] validation 本次准入结果及拒绝原因。
+ * @return 准入通过为 MEDIA_OK，否则返回具体错误。
+ */
 MediaResult ipcam_evaluate_video_capability(
     const IpCamVideoConfig *video_config,
     MediaVideoEncodeCapability *capability,
@@ -77,16 +86,7 @@ MediaResult ipcam_evaluate_video_capability(
     memset(capability, 0, sizeof(*capability));
     memset(validation, 0, sizeof(*validation));
 
-    /* 先取得平台能力快照，保证调试输出和随后执行的准入判断来自同一能力条目。 */
-    result = media_capability_get_video_encode(MEDIA_CODEC_H264, capability);
-    if (result != MEDIA_OK)
-    {
-        LOG_ERROR("ipcam_evaluate_video_capability failed: query H.264 capability result=%d",
-                  result);
-        return result;
-    }
-
-    /* 再转换当前网关配置，并交给全局能力模块完成全部边界和组合负载校验。 */
+    /* 转换实际码流集合后，交给能力模块判断单路约束及共享资源预算。 */
     result = build_video_requirements(video_config,
                                       requirements,
                                       IPCAM_MAX_STREAMS,
@@ -97,6 +97,17 @@ MediaResult ipcam_evaluate_video_capability(
                   result);
         return result;
     }
+
+    /* 混合编码沿用同一资源上限，显示 HEVC 条目的置信度和已验证组合数。 */
+    MediaCodecType codec = MEDIA_CODEC_H264;
+    for (size_t i = 0; i < requirement_count; ++i)
+    {
+        if (requirements[i].enabled && requirements[i].codec == MEDIA_CODEC_H265)
+            codec = MEDIA_CODEC_H265;
+    }
+    result = media_capability_get_video_encode(codec, capability);
+    if (result != MEDIA_OK)
+        return result;
 
     result = media_capability_validate_video_encode(requirements,
                                                     requirement_count,

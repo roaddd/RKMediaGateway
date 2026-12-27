@@ -6,6 +6,7 @@
 #include "ipcamDebug.h"
 #include "ipcamInternal.h"
 #include "ipcamConfigReport.h"
+#include "record.h"
 #include "ipcamCapabilityAdapter.h"
 #include "../../ipcamPolicy.h"
 
@@ -151,9 +152,17 @@ static void ipcam_debug_append_mpp_realtime_params(char *reply,
     debug_command_reply_append(reply, offset, "%s_qp_min_i=%d\n", use_prefix, params->qp_min_i);
     debug_command_reply_append(reply, offset, "%s_qp_max_i=%d\n", use_prefix, params->qp_max_i);
     debug_command_reply_append(reply, offset, "%s_qp_max_step=%d\n", use_prefix, params->qp_max_step);
-    debug_command_reply_append(reply, offset, "%s_h264_profile=%d\n", use_prefix, params->h264_profile);
-    debug_command_reply_append(reply, offset, "%s_h264_level=%d\n", use_prefix, params->h264_level);
-    debug_command_reply_append(reply, offset, "%s_h264_cabac_en=%d\n", use_prefix, params->h264_cabac_en);
+    if (params->codec == MEDIA_CODEC_H265)
+    {
+        debug_command_reply_append(reply, offset, "%s_h265_profile=%d\n", use_prefix, params->h265_profile);
+        debug_command_reply_append(reply, offset, "%s_h265_level=%d\n", use_prefix, params->h265_level);
+    }
+    else
+    {
+        debug_command_reply_append(reply, offset, "%s_h264_profile=%d\n", use_prefix, params->h264_profile);
+        debug_command_reply_append(reply, offset, "%s_h264_level=%d\n", use_prefix, params->h264_level);
+        debug_command_reply_append(reply, offset, "%s_h264_cabac_en=%d\n", use_prefix, params->h264_cabac_en);
+    }
 }
 
 /**
@@ -382,6 +391,8 @@ static int ipcam_shell_get_status(void *user_data, const char *input, char *outp
                                capture_fps_consistency.actual_fps,
                                ipcam_debug_switch_name(capture_fps_consistency.mismatch),
                                capture_fps_consistency.consecutive_count);
+    debug_command_reply_append(reply, &offset,
+                               "  # expected 是主采集的设定帧率，actual 是实测帧率，仅 valid=on 时有效。\n");
 
     ipcam_debug_append_section(reply, &offset, IPCAM_DEBUG_COLOR_BLUE, "VIDEO_STREAMS");
     debug_command_reply_append(reply,
@@ -401,6 +412,8 @@ static int ipcam_shell_get_status(void *user_data, const char *input, char *outp
                                    stats_snapshot.streams[i].fps,
                                    stats_snapshot.streams[i].bytes);
     }
+    debug_command_reply_append(reply, &offset,
+                               "  # fps 按各路送往输出通道的编码帧数和统计窗口时长计算。\n");
 
     ipcam_debug_append_section(reply, &offset, IPCAM_DEBUG_COLOR_BLUE, "VIDEO_PIPELINE");
     debug_command_reply_append(reply,
@@ -512,8 +525,8 @@ static int ipcam_shell_get_status(void *user_data, const char *input, char *outp
 /**
  * @description: 处理 getFps 调试命令，输出动态帧率策略状态。
  *
- * 该命令重点观察“目标帧率、当前已提交成功帧率、候选帧率、AE 场景状态”
- * 是否符合预期，便于排查异步帧率切换是否卡在等待 worker 回包阶段。
+ * current_fps 反映控制层当前采用的帧率档位，运行期在控制事务提交后更新。
+ * 实测采集与编码输出帧率由 getStatus 分别提供。
  */
 static int ipcam_shell_get_fps(void *user_data, const char *input, char *output)
 {
@@ -542,6 +555,9 @@ static int ipcam_shell_get_fps(void *user_data, const char *input, char *output)
     debug_command_reply_append(reply, &offset, "current_fps=%d\n", state->current_fps);
     debug_command_reply_append(reply, &offset, "target_fps=%d\n", state->target_fps);
     debug_command_reply_append(reply, &offset, "pending_fps=%d\n", state->pending_fps);
+    debug_command_reply_append(reply, &offset,
+                               "# current_fps 是控制层当前设定档位，target_fps 是目标档位，pending_fps 是候选档位。\n"
+                               "# 实测采集帧率和编码输出帧率请查看 getStatus。\n");
     debug_command_reply_append(reply, &offset, "ae_scene_evaluation_paused=%d\n", state->manual_override);
     debug_command_reply_append(reply, &offset, "ae_scene_low_light_detected=%d\n", state->ae_scene_low_light_detected);
     debug_command_reply_append(reply, &offset, "ae_scene_bright_detected=%d\n", state->ae_scene_bright_detected);
@@ -1095,7 +1111,8 @@ static int ipcam_shell_get_capability(void *user_data, const char *input, char *
     ipcam_debug_append_section(reply, &offset, IPCAM_DEBUG_COLOR_GREEN, "VIDEO_ENCODE_CAPABILITY");
     debug_command_reply_append(reply,
                                &offset,
-                               "  codec=H264 confidence=%s verified_combinations=%lu\n",
+                               "  codec=%s confidence=%s verified_combinations=%lu\n",
+                               capability.codec == MEDIA_CODEC_H265 ? "H265" : "H264",
                                media_capability_confidence_string(capability.confidence),
                                (unsigned long)capability.verified_combination_count);
     debug_command_reply_append(reply,
@@ -1147,6 +1164,78 @@ static int ipcam_shell_get_capability(void *user_data, const char *input, char *
         return -1;
     }
     return 0;
+}
+
+static const char *const record_override_names[] = {
+    [RECORD_OVERRIDE_AUTO] = "auto",
+    [RECORD_OVERRIDE_ON] = "on",
+    [RECORD_OVERRIDE_OFF] = "off",
+};
+
+/**
+ * @brief 返回当前录像状态、覆盖模式和累计统计，不访问存储设备。
+ * @param user_data 网关上下文。
+ * @param input 保留参数。
+ * @param[out] output 命令回复缓冲区。
+ * @return MEDIA_OK 成功，参数非法时返回 MEDIA_ERR_INVALID_PARAM。
+ */
+static int ipcam_shell_get_record(void *user_data, const char *input, char *output)
+{
+    IpCam *ctx = user_data;
+    RecordStats stats;
+    size_t offset = 0;
+    (void)input;
+    if (!ctx || !output)
+        return MEDIA_ERR_INVALID_PARAM;
+    record_get_stats(ctx->record, &stats);
+    debug_command_reply_append(output, &offset, "cmd=getRecord\nenabled=%d recording=%d last_error=%d\n",
+                               ctx->config.system.record.enabled, stats.recording, stats.last_error);
+    debug_command_reply_append(output, &offset, "record_override=%s desired=%d\n",
+                               record_override_names[stats.override_mode], stats.desired_recording);
+    debug_command_reply_append(output, &offset, "segments=%" PRIu64 " fragments=%" PRIu64
+                               " recovered=%" PRIu64 " deleted=%" PRIu64 " stored_bytes=%" PRIu64 "\n",
+                               stats.segments, stats.fragments, stats.recovered, stats.deleted, stats.stored_bytes);
+    debug_command_reply_append(output, &offset, "queue_bytes=%" PRIu64 " dropped_video=%" PRIu64
+                               " dropped_audio=%" PRIu64 " write_errors=%" PRIu64 "\n",
+                               stats.queue_bytes, stats.dropped_video, stats.dropped_audio, stats.write_errors);
+    return MEDIA_OK;
+}
+
+/**
+ * @brief 处理 setRecord on|off|auto，向录像写线程提交覆盖请求。
+ * @param user_data 网关上下文。
+ * @param input 覆盖模式，允许 on、off 或 auto。
+ * @param[out] output 命令回复缓冲区。
+ * @return MEDIA_OK 已接受，错误码表示参数非法或录像模块未就绪。
+ */
+static int ipcam_shell_set_record(void *user_data, const char *input, char *output)
+{
+    IpCam *ctx = user_data;
+    size_t offset = 0;
+    if (!ctx || !output)
+        return MEDIA_ERR_INVALID_PARAM;
+
+    debug_command_reply_append(output, &offset, "cmd=setRecord\n");
+    for (size_t i = 0; input && i < sizeof(record_override_names) / sizeof(record_override_names[0]); ++i)
+    {
+        if (strcmp(input, record_override_names[i]) != 0)
+            continue;
+
+        if (record_set_override(ctx->record, (RecordOverrideMode)i) != 0)
+        {
+            debug_command_reply_append(output, &offset,
+                                       "ret=%d\nerror=recorder not ready; check [record] enable\n",
+                                       MEDIA_ERR_NOT_READY);
+            return MEDIA_ERR_NOT_READY;
+        }
+
+        debug_command_reply_append(output, &offset, "ret=0\nrecord_override=%s desired=%d\n",
+                                   record_override_names[i], i != RECORD_OVERRIDE_OFF);
+        return MEDIA_OK;
+    }
+
+    debug_command_reply_append(output, &offset, "ret=%d\nusage=setRecord <on|off|auto>\n", MEDIA_ERR_INVALID_PARAM);
+    return MEDIA_ERR_INVALID_PARAM;
 }
 
 /**
@@ -1686,81 +1775,42 @@ static int ipcam_shell_clear_rtcp(void *user_data, const char *input, char *outp
  */
 int ipcam_debug_register_debug_commands(IpCam *ctx)
 {
+    static const struct {
+        const char *name;
+        const char *description;
+        DebugCommandHandler handler;
+    } commands[] = {
+        {"getStatus", "- 查看采集、编码和各输出通道的运行统计", ipcam_shell_get_status},
+        {"getCapability", "- 查看视频能力与当前码流组合的校验结果", ipcam_shell_get_capability},
+        {"getFps", "- 查看当前设定帧率、目标帧率和切换状态", ipcam_shell_get_fps},
+        {"setFps", "<15|30|60|auto> - 设置采集帧率档位或恢复自动控制", ipcam_shell_set_fps},
+        {"setBitrate", "<stream_id> <Mbps|auto> - 设置指定码流码率或恢复自动控制", ipcam_shell_set_bitrate},
+        {"getIsp", "- 查看 ISP 和自动曝光运行状态", ipcam_shell_get_isp},
+        {"getAdapt", "- 查看场景、网络与发送节奏的自适应状态", ipcam_shell_get_adapt},
+        {"getRecord", "- 查看本地录像状态、覆盖模式和写入统计", ipcam_shell_get_record},
+        {"setRecord", "<on|off|auto> - 开始录像、收片停止或恢复配置策略", ipcam_shell_set_record},
+        {"getConfig", "- 查看当前生效的配置与协议输出绑定", ipcam_shell_get_config},
+        {"getEncoder", "- 查看各路编码器当前运行参数", ipcam_shell_get_encoder},
+        {"getPacer", "- 查看各路输出的发送节奏与队列统计", ipcam_shell_get_pacer},
+        {"getRtpRate", "- 查看各路输出的 RTP 发送统计", ipcam_shell_get_rtp_rate},
+        {"setAdaptPolicy", "<light|network|pacing> <on|off|1|0> - 设置指定自适应策略", ipcam_shell_set_adapt_policy},
+        {"injectRtcp", "<stream_idx> <fraction_lost 0-255> <rtt_ms> <jitter> - 注入调试用 RTCP 统计", ipcam_shell_inject_rtcp},
+        {"clearRtcp", "<stream_idx|all> - 清除指定码流或所有码流的 RTCP 调试状态", ipcam_shell_clear_rtcp},
+    };
+
     if (!ctx)
     {
         LOG_ERROR("ipcam_debug_register_debug_commands failed: ctx is NULL");
         return -1;
     }
-
-    if (regDebugCmd("getStatus", ipcam_shell_get_status, ctx) != 0)
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i)
     {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd getStatus");
-        return -1;
-    }
-    if (regDebugCmd("getCapability", ipcam_shell_get_capability, ctx) != 0)
-    {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd getCapability");
-        return -1;
-    }
-    if (regDebugCmd("getFps", ipcam_shell_get_fps, ctx) != 0)
-    {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd getFps");
-        return -1;
-    }
-    if (regDebugCmd("setFps", ipcam_shell_set_fps, ctx) != 0)
-    {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd setFps");
-        return -1;
-    }
-    if (regDebugCmd("setBitrate", ipcam_shell_set_bitrate, ctx) != 0)
-    {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd setBitrate");
-        return -1;
-    }
-    if (regDebugCmd("getIsp", ipcam_shell_get_isp, ctx) != 0)
-    {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd getIsp");
-        return -1;
-    }
-    if (regDebugCmd("getAdapt", ipcam_shell_get_adapt, ctx) != 0)
-    {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd getAdapt");
-        return -1;
-    }
-    if (regDebugCmd("getConfig", ipcam_shell_get_config, ctx) != 0)
-    {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd getConfig");
-        return -1;
-    }
-    if (regDebugCmd("getEncoder", ipcam_shell_get_encoder, ctx) != 0)
-    {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd getEncoder");
-        return -1;
-    }
-    if (regDebugCmd("getPacer", ipcam_shell_get_pacer, ctx) != 0)
-    {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd getPacer");
-        return -1;
-    }
-    if (regDebugCmd("getRtpRate", ipcam_shell_get_rtp_rate, ctx) != 0)
-    {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd getRtpRate");
-        return -1;
-    }
-    if (regDebugCmd("setAdaptPolicy", ipcam_shell_set_adapt_policy, ctx) != 0)
-    {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd setAdaptPolicy");
-        return -1;
-    }
-    if (regDebugCmd("injectRtcp", ipcam_shell_inject_rtcp, ctx) != 0)
-    {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd injectRtcp");
-        return -1;
-    }
-    if (regDebugCmd("clearRtcp", ipcam_shell_clear_rtcp, ctx) != 0)
-    {
-        LOG_ERROR("ipcam_debug_register_debug_commands failed: regDebugCmd clearRtcp");
-        return -1;
+        int result = regDebugCmdWithDescription(commands[i].name, commands[i].description, commands[i].handler, ctx);
+        if (result != MEDIA_OK)
+        {
+            LOG_ERROR("ipcam_debug_register_debug_commands failed: command=%s ret=%d", commands[i].name, result);
+            return -1;
+        }
     }
 
     return 0;

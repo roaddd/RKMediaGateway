@@ -73,6 +73,9 @@ typedef struct {
     int audio_channels;         /* RTSP 音频声道数。 */
     int aac_object_type;        /* AAC Audio Object Type，2 表示 AAC-LC。 */
     struct NetFeedbackCbInfo *feedback_holder; /* RTCP/协议网络反馈回调入口，由业务层注入。 */
+    MediaCodecType video_codec; /* 编码实例的实际视频编码；零值兼容 H.264。 */
+    const uint8_t *hevc_header; /* 借用初始化时的 Annex-B 参数集，setup 返回前即解析。 */
+    size_t hevc_header_size;    /* hevc_header 的有效字节数。 */
 } MediaOutputRtspConfig;
 
 /**
@@ -91,6 +94,8 @@ typedef struct {
     int video_bitrate;         /* 元数据中的视频码率。 */
     const char *video_codec_name; /* 元数据中的视频编码名称。 */
     const char *encoder_name;     /* 元数据中的编码器名称。 */
+    MediaCodecType video_codec;   /* 编码实例的实际视频编码；零值兼容 H.264。 */
+    int hevc_legacy_flv;          /* 非零使用 FLV CodecID 12；默认使用 Enhanced RTMP hvc1。 */
 } MediaOutputRtmpConfig;
 
 /**
@@ -120,6 +125,8 @@ typedef struct {
     const char *channel_id;            /* 当前单通道实现里的通道编码。 */
     const char *user_agent;            /* SIP User-Agent。 */
     int queue_capacity;                /* 单类媒体队列容量；音频和视频各自拥有该容量。 */
+    MediaCodecType video_codec;         /* PS 节目映射中声明的实际视频编码，零值兼容 H.264。 */
+    MediaCodecType audio_codec;         /* 已绑定音频编码，PS 的视频与音频包共用此声明。 */
 } MediaOutputGb28181Config;
 
 /** @brief WebRTC 入站音频包的 C 侧只读视图。 */

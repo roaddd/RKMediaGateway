@@ -7,6 +7,7 @@ if(BUILD_TARGET STREQUAL "mpp_encoder_capacity_test" OR BUILD_TARGET STREQUAL "a
         ${MPP_STANDALONE_COMMON_DIR}/latencyStatistics.cpp
         ${MPP_STANDALONE_COMMON_DIR}/systemMetricsMonitor.cpp
         ${MPP_ENCODER_SRC}
+        ${MEDIA_HEVC_SRC}
     )
     target_include_directories(mpp_encoder_capacity_test PRIVATE
         ${MPP_STANDALONE_COMMON_DIR}
@@ -24,6 +25,7 @@ if(BUILD_TARGET STREQUAL "mpp_encoder_dmabuf_test" OR BUILD_TARGET STREQUAL "all
         ${MPP_STANDALONE_COMMON_DIR}/systemMetricsMonitor.cpp
         ${V4L2_CAPTURE_SRC}
         ${MPP_ENCODER_SRC}
+        ${MEDIA_HEVC_SRC}
     )
     target_include_directories(mpp_encoder_dmabuf_test PRIVATE
         ${MPP_STANDALONE_COMMON_DIR}

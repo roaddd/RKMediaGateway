@@ -141,11 +141,15 @@ typedef struct {
     RtspAudioTrackConfig audio;  /* 音频轨道配置。 */
     RtspStreamPlayCallback on_play; /* 首次 PLAY 回调，可为 NULL。 */
     void *userdata;              /* 回调上下文，由调用方持有。 */
+    const char *video_fmtp;       /* 可选 HEVC fmtp 参数文本，不含 a=fmtp 前缀；注册时复制。 */
 } RtspStreamConfig;
+
+/* 留出空间给 SDP 会话信息、音频轨和 DESCRIBE 响应头。包含结尾 NUL。 */
+#define RTSP_VIDEO_FMTP_CAPACITY 3072
 
 /* 初始化结构体大小，并将音频轨道、视频轨道和回调设为空。 */
 #define RTSP_STREAM_CONFIG_INIT \
-    { (uint32_t)sizeof(RtspStreamConfig), 0, VIDEO_NONE, {AUDIO_NONE, 0, 0, 0}, 0, 0 }
+    { (uint32_t)sizeof(RtspStreamConfig), 0, VIDEO_NONE, {AUDIO_NONE, 0, 0, 0}, 0, 0, 0 }
 
 /**
  * @brief 原子注册一条带完整轨道配置的媒体流，模块初始化后可调用。
@@ -155,6 +159,9 @@ typedef struct {
  *       回调由握手线程执行且可能并发，可查询流状态，但不得从回调内启停服务或删除流。
  */
 RtspStream *rtspRegisterStream(const RtspStreamConfig *config);
+
+/** @brief 更新后续 DESCRIBE 使用的 HEVC 参数，调用期间流须保持注册。 */
+int rtspStreamSetVideoFmtp(RtspStream *stream, const char *fmtp);
 
 /**
  * @brief 注销媒体流，等待在途 PLAY 回调并关闭其客户端连接。
@@ -210,6 +217,9 @@ int rtspStreamGetVideoPacerStats(RtspStream *stream, RtspVideoPacerStats *stats)
  * 并保证同一帧拆出的所有 RTP 包使用同一个 timestamp。
  */
 int rtspStreamSendVideoFrame(RtspStream *stream, const RtspMediaFrame *frame);
+
+/** @brief 发送完整视频访问单元，新客户端等待 is_random_access 非零的首帧。 */
+int rtspStreamSendVideoAccessUnit(RtspStream *stream, const RtspMediaFrame *frame, int is_random_access);
 int rtspStreamSendAudioFrame(RtspStream *stream, const RtspMediaFrame *frame);
 /** @brief 查询指定媒体流的客户端数；空句柄返回负值。 */
 int rtspStreamGetClientCount(RtspStream *stream);

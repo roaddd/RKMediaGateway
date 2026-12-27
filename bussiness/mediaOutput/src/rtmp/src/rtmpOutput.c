@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "logger.h"
+#include "mediaHevc.h"
 
 #if defined(ENABLE_RTMP_LIBRTMP)
 #include "librtmp/rtmp.h"
@@ -17,6 +18,11 @@
 #define RTMP_AUDIO_CHANNEL 0x05
 #define RTMP_INFO_CHANNEL 0x03
 #define FLV_VIDEO_CODEC_AVC 7
+#define FLV_VIDEO_CODEC_HEVC_LEGACY 12
+#define FLV_VIDEO_EX_HEADER 0x80
+#define FLV_VIDEO_HEVC_FOURCC 0x68766331u /* "hvc1"，以网络字节序写入。 */
+#define FLV_ENHANCED_SEQUENCE_START 0
+#define FLV_ENHANCED_CODED_FRAMES_X 3 /* PTS 等于 DTS，无组成时间字段。 */
 #define FLV_FRAME_KEY 1
 #define FLV_FRAME_INTER 2
 #define FLV_AVC_SEQ_HEADER 0
@@ -34,7 +40,7 @@ typedef struct {
     size_t size;
 } NaluView;
 
-/* RTMP 输出私有状态，负责 librtmp 连接以及 H.264 参数集缓存。 */
+/* RTMP 输出私有状态，参数集跨重连保留，每次建立发布连接重新发送配置。 */
 typedef struct {
     MediaOutputRtmpConfig config;
     int connected; /* librtmp 发布连接是否真实建立，与通用层 protocol_ready 的语义不同。 */
@@ -46,6 +52,7 @@ typedef struct {
     size_t sps_len;
     uint8_t *pps;
     size_t pps_len;
+    MediaHevcConfig hevc; /* 当前发布的 HEVC VPS/SPS/PPS。 */
 #if defined(ENABLE_RTMP_LIBRTMP)
     RTMP *rtmp;
 #endif
@@ -466,7 +473,10 @@ static int rtmp_send_on_metadata(RtmpOutputImpl *impl) {
     p = amf_write_named_number(p, "height", (double)impl->config.video_height);
     p = amf_write_named_number(p, "framerate", (double)impl->config.video_fps);
     p = amf_write_named_number(p, "videodatarate", (double)impl->config.video_bitrate / 1000.0);
-    p = amf_write_named_number(p, "videocodecid", 7.0);
+    double codec_id = FLV_VIDEO_CODEC_AVC;
+    if (impl->config.video_codec == MEDIA_CODEC_H265)
+        codec_id = impl->config.hevc_legacy_flv ? FLV_VIDEO_CODEC_HEVC_LEGACY : FLV_VIDEO_HEVC_FOURCC;
+    p = amf_write_named_number(p, "videocodecid", codec_id);
     p = amf_write_named_bool(p, "hasVideo", 1);
     p = amf_write_named_bool(p, "hasAudio", impl->config.audio_enabled ? 1 : 0);
     p = amf_write_named_string(p, "encoder", impl->config.encoder_name ? impl->config.encoder_name : "RK-IPC");
@@ -635,6 +645,89 @@ static int rtmp_send_avc_nalus(RtmpOutputImpl *impl,
     return 0;
 }
 
+/**
+ * @brief 按所选 RTMP 模式写入五字节 HEVC 视频 tag 头。
+ * @param impl 发布实例，决定使用 Enhanced RTMP 或 CodecID 12。
+ * @param body 至少五字节的输出缓冲。
+ * @param sequence 非零时写解码配置头。
+ * @param idr 非零时写关键帧标志。
+ */
+static void rtmp_write_hevc_tag(const RtmpOutputImpl *impl, uint8_t *body, int sequence, int idr)
+{
+    const uint8_t frame_type = (uint8_t)((idr ? FLV_FRAME_KEY : FLV_FRAME_INTER) << 4);
+    if (impl->config.hevc_legacy_flv) {
+        body[0] = frame_type | FLV_VIDEO_CODEC_HEVC_LEGACY;
+        body[1] = sequence ? FLV_AVC_SEQ_HEADER : FLV_AVC_NALU;
+        memset(body + 2, 0, 3);
+    } else {
+        body[0] = FLV_VIDEO_EX_HEADER | frame_type |
+                  (sequence ? FLV_ENHANCED_SEQUENCE_START : FLV_ENHANCED_CODED_FRAMES_X);
+        write_be32(body + 1, FLV_VIDEO_HEVC_FOURCC);
+    }
+}
+
+/**
+ * @brief 向已连接的发布端发送 HEVC 访问单元。
+ * @param impl 持有参数集和发送状态的发布实例。
+ * @param packet 借用的 Annex-B 视频包。
+ * @return 已发送或正常等待为 0，封装或传输失败为 -1。
+ * @details 首个 IDR 前发送 hvcC。重连或参数集变化后再次等待 IDR。
+ */
+static int rtmp_send_hevc_packet(RtmpOutputImpl *impl, const MediaPacket *packet)
+{
+    size_t size = packet->buffer->size;
+    if (!size || size > 0xffffff) {
+        LOG_ERROR("RTMP HEVC invalid source size frame=%" PRIu64 " size=%zu", packet->frame_id, size);
+        return -1;
+    }
+    /* 三字节起始码换成四字节长度时每个 NAL 最多增长 1 字节。 */
+    size_t capacity = size + size / 5;
+    uint8_t *body = (uint8_t *)malloc(5 + capacity);
+    if (!body) {
+        LOG_ERROR("RTMP HEVC sample allocation failed frame=%" PRIu64 " bytes=%zu", packet->frame_id, 5 + capacity);
+        return -1;
+    }
+    size_t sample_size = 0;
+    int idr, changed;
+    int result = media_hevc_make_sample(packet->buffer->data, size, &impl->hevc, body + 5,
+                                        capacity, &sample_size, &idr, &changed);
+    if (result != 0)
+        goto done;
+    if (changed)
+        impl->sequence_header_sent = 0;
+    if (!sample_size)
+        goto done;
+    uint32_t timestamp_ms = packet_timestamp_ms(packet);
+    if (!impl->sequence_header_sent) {
+        if (!idr || !media_hevc_config_ready(&impl->hevc))
+            goto done;
+        uint8_t header[5 + MEDIA_HEVC_CONFIG_MAX];
+        size_t header_size = 0;
+        rtmp_write_hevc_tag(impl, header, 1, 1);
+        if (media_hevc_write_config(&impl->hevc, header + 5, sizeof(header) - 5, &header_size) != 0 ||
+            (!impl->metadata_sent && rtmp_send_on_metadata(impl) != 0) ||
+            rtmp_send_video_body(impl, header, header_size + 5, timestamp_ms) != 0) {
+            LOG_ERROR("RTMP HEVC sequence header failed frame=%" PRIu64 " ts_ms=%u",
+                      packet->frame_id, timestamp_ms);
+            result = -1;
+            goto done;
+        }
+        impl->sequence_header_sent = 1;
+        LOG_INFO("RTMP HEVC sequence header sent frame=%" PRIu64 " ts_ms=%u", packet->frame_id, timestamp_ms);
+    }
+    rtmp_write_hevc_tag(impl, body, 0, idr);
+    result = sample_size + 5 <= 0xffffff ?
+             rtmp_send_video_body(impl, body, sample_size + 5, timestamp_ms) : -1;
+    if (result == 0)
+        impl->last_rtmp_ts_ms = timestamp_ms;
+    else
+        LOG_ERROR("RTMP HEVC video send failed frame=%" PRIu64 " bytes=%zu ts_ms=%u",
+                  packet->frame_id, sample_size + 5, timestamp_ms);
+done:
+    free(body);
+    return result;
+}
+
 static int rtmp_send_g711_packet(RtmpOutputImpl *impl, const MediaPacket *packet) {
     uint8_t *body;
     size_t body_size;
@@ -800,9 +893,11 @@ static int rtmp_output_send_packet(MediaOutput *output, const MediaPacket *packe
             return MEDIA_OK;
         return rtmp_send_g711_packet(impl, packet);
     }
-    if (packet->frame_type != MEDIA_FRAME_TYPE_VIDEO || packet->codec != MEDIA_CODEC_H264) {
+    if (packet->frame_type != MEDIA_FRAME_TYPE_VIDEO || packet->codec != impl->config.video_codec) {
         return 0;
     }
+    if (packet->codec == MEDIA_CODEC_H265)
+        return rtmp_send_hevc_packet(impl, packet);
 
     if (annexb_split_nalus(packet->buffer->data, packet->buffer->size, &nalus, &nalu_count) != 0) {
         LOG_ERROR("[RTMP][ERROR] send_packet split annexb failed frame=%" PRIu64 " size=%zu\n",
@@ -952,6 +1047,10 @@ int media_output_setup_rtmp(MediaOutput *output, const MediaOutputRtmpConfig *co
     if (config) {
         impl->config = *config;
     }
+    if (impl->config.video_codec == MEDIA_CODEC_NONE)
+        impl->config.video_codec = MEDIA_CODEC_H264;
+    if (impl->config.video_codec == MEDIA_CODEC_H265)
+        impl->config.video_codec_name = "H265"; /* 元数据以实际视频轨编码为准。 */
     if (!impl->config.name) {
         impl->config.name = DEFAULT_RTMP_NAME;
     }

@@ -65,6 +65,18 @@ int regDebugCmd(const char *name,
                 void *user_data);
 
 /**
+ * @brief 注册命令并为 help 提供用法与说明。
+ *
+ * @param name 用于分发的命令名。
+ * @param description 跟在命令名后显示的参数用法和说明，可为空，注册时复制。
+ * @param handler 命令处理函数。
+ * @param user_data 命令处理函数上下文，可为空。
+ * @return MEDIA_OK 成功，错误码表示失败原因。
+ */
+int regDebugCmdWithDescription(const char *name, const char *description,
+                               DebugCommandHandler handler, void *user_data);
+
+/**
  * @brief 启动 shell 命令服务线程。
  *
  * @return MEDIA_OK 成功，错误码表示失败原因。

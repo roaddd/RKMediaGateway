@@ -1,4 +1,5 @@
 #include "ipcamMediaProcess.h"
+#include "record.h"
 
 #include "ipcamClock.h"
 #include "ipcamMetrics.h"
@@ -255,6 +256,9 @@ static void build_encoder_options(const IpCamStreamConfig *cfg, MppEncoderOption
 {
     memset(opt, 0, sizeof(*opt));
     opt->rc_mode = (MppEncoderRcMode)cfg->rc_mode;
+    opt->codec = cfg->codec;
+    opt->h265_profile = cfg->h265_profile;
+    opt->h265_level = cfg->h265_level;
     opt->h264_profile = (MppEncoderH264Profile)cfg->h264_profile;
     opt->h264_level = (MppEncoderH264Level)cfg->h264_level;
     opt->h264_cabac_en = (MppEncoderCabacMode)cfg->h264_cabac_en;
@@ -510,8 +514,8 @@ static int encode_stream_frame(IpCam *ctx,
                                const MediaFrame *frame,
                                const uint8_t *encode_input,
                                size_t encode_input_len,
-                               uint8_t **h264_data,
-                               size_t *h264_len,
+                               uint8_t **encoded_data,
+                               size_t *encoded_size,
                                int *is_key_frame,
                                uint64_t *encode_start_ts_us,
                                uint64_t *encode_done_ts_us,
@@ -562,8 +566,8 @@ static int encode_stream_frame(IpCam *ctx,
                                   dmabuf_fd,
                                   dmabuf_size,
                                   frame->frame_id,
-                                  h264_data,
-                                  h264_len,
+                                  encoded_data,
+                                  encoded_size,
                                   is_key_frame,
                                   encode_start_ts_us,
                                   encode_done_ts_us,
@@ -577,8 +581,8 @@ static int encode_stream_frame(IpCam *ctx,
                                  encode_input,
                                  encode_input_len,
                                  frame->frame_id,
-                                 h264_data,
-                                 h264_len,
+                                 encoded_data,
+                                 encoded_size,
                                  is_key_frame,
                                  encode_start_ts_us,
                                  encode_done_ts_us,
@@ -604,13 +608,13 @@ static int encode_stream_frame(IpCam *ctx,
 }
 
 /**
- * @description: 将 H264 视频包分发到当前 stream 绑定的所有输出。
+ * @description: 将 H.264 或 HEVC 视频包分发到该码流绑定的所有输出。
  */
 static int enqueue_stream_packet(IpCam *ctx,
                                  int stream_idx,
                                  const MediaFrame *frame,
-                                 uint8_t *h264_data,
-                                 size_t h264_len,
+                                 uint8_t *encoded_data,
+                                 size_t encoded_size,
                                  int is_key_frame,
                                  uint64_t encode_start_ts_us,
                                  const MppEncoderTiming *encoder_timing)
@@ -621,17 +625,17 @@ static int enqueue_stream_packet(IpCam *ctx,
     int output_hit = 0;
 
     /* 从media_buffer_pool中获取buffer */
-    if (media_buffer_create_copy(h264_data, h264_len, &buffer) != 0)
+    if (media_buffer_create_copy(encoded_data, encoded_size, &buffer) != 0)
     {
         LOG_ERROR("ipcam_run failed: media_buffer_create_copy stream=%d size=%zu",
                   stream_idx,
-                  h264_len);
+                  encoded_size);
         return -1;
     }
 
     media_packet_init(&packet);
     packet.frame_type = MEDIA_FRAME_TYPE_VIDEO;
-    packet.codec = MEDIA_CODEC_H264;
+    packet.codec = ctx->video.streams[stream_idx].encoder.codec;
     packet.buffer = buffer;
     packet.frame_id = frame->frame_id;
     /*
@@ -641,7 +645,7 @@ static int enqueue_stream_packet(IpCam *ctx,
      */
     packet.pts_us = frame->dqbuf_ts_us;
     /*
-     * 当前 H264 编码链路不使用 B 帧，编码顺序和显示顺序一致，因此 DTS 与 PTS 相同。
+     * 当前 H.264 和 HEVC 编码均使用无 B 帧的实时链路，DTS 与 PTS 相同。
      */
     packet.dts_us = frame->dqbuf_ts_us;
     packet.path_metrics.enqueue_ts_us = ipcam_get_now_us();
@@ -655,7 +659,10 @@ static int enqueue_stream_packet(IpCam *ctx,
                                  ctx->metrics.benchmark.sample_every > 0 &&
                                  ((frame->frame_id % (uint64_t)ctx->metrics.benchmark.sample_every) == 0);
     packet.is_key_frame = is_key_frame;
-    ipcam_metrics_log_frame_trace(ctx, stream_idx, frame, &packet, h264_len);
+    ipcam_metrics_log_frame_trace(ctx, stream_idx, frame, &packet, encoded_size);
+    /* 只提交订阅的码流。录像和网络输出分别持有各自的包引用。 */
+    if (ctx->record && stream_idx == ctx->config.system.record.stream_index)
+        record_enqueue_video(ctx->record, stream_idx, &packet);
 
     for (i = 0; i < ctx->output.count; ++i)
     {
@@ -669,10 +676,18 @@ static int enqueue_stream_packet(IpCam *ctx,
     if (output_hit)
     {
         ctx->metrics.throughput.streams[stream_idx].frames++;
-        ctx->metrics.throughput.streams[stream_idx].bytes += h264_len;
+        ctx->metrics.throughput.streams[stream_idx].bytes += encoded_size;
     }
     media_packet_reset(&packet);
     return 0;
+}
+
+/** @brief 按启动时解析出的运行时编码组 ID 筛选录像音频。 */
+static int is_record_audio_group(const IpCam *ctx, AudioEncoderRuntimeGroupId group_id)
+{
+    int group_index = ctx->config.system.record.audio_group_index;
+    return ctx->record && group_index >= 0 &&
+           group_id != AUDIO_ENCODER_INVALID_GROUP_ID && group_id == ctx->audio.encoder_group_ids[group_index];
 }
 
 /**
@@ -737,6 +752,8 @@ static int enqueue_audio_packet(IpCam *ctx,
     packet.path_metrics.audio_encoder_input_ready_us = frame->path_timing.encoder_input_ready_us;
     packet.path_metrics.audio_encode_start_us = encode_start_us;
     packet.path_metrics.audio_encode_done_us = encode_done_us;
+    if (is_record_audio_group(ctx, group_id))
+        record_enqueue_audio(ctx->record, group_id, &packet);
 
     for (i = 0; i < ctx->output.count; ++i)
     {
@@ -785,6 +802,8 @@ static int enqueue_audio_packet(IpCam *ctx,
 static int audio_encoder_group_needs_pcm(const IpCam *ctx,
                                          AudioEncoderRuntimeGroupId group_id)
 {
+    if (is_record_audio_group(ctx, group_id) && record_needs_audio_group(ctx->record, group_id))
+        return 1;
     for (int i = 0; i < ctx->output.count; ++i)
     {
         const IpCamOutputChannelRuntime *channel = &ctx->output.channels[i];
@@ -980,26 +999,6 @@ static void record_stream_benchmark(IpCam *ctx,
 }
 
 /**
- * @description: 可选地将 stream 0 的 H264 数据写入本地文件。
- */
-static void maybe_record_stream_file(IpCam *ctx,
-                                     int stream_idx,
-                                     uint64_t frame_id,
-                                     const uint8_t *h264_data,
-                                     size_t h264_len)
-{
-    size_t written;
-    if (!ctx->record_fp || stream_idx != 0)
-        return;
-
-    written = fwrite(h264_data, 1, h264_len, ctx->record_fp);
-    if (written != h264_len)
-        LOG_WARN("local record write short: %zu/%zu", written, h264_len);
-    if ((frame_id % (uint64_t)ctx->config.system.record.flush_interval_frames) == 0)
-        fflush(ctx->record_fp);
-}
-
-/**
  * @brief 记录一次正式链路MPP编码结果及分阶段耗时。
  *
  * 本函数只负责把具体MPP结构转换为硬件无关的统计视图。统计模块不直接依赖
@@ -1083,8 +1082,8 @@ int ipcam_process_stream(IpCam *ctx,
 {
     const uint8_t *encode_input = NULL;
     size_t encode_input_len = 0;
-    uint8_t *h264_data = NULL;
-    size_t h264_len = 0;
+    uint8_t *encoded_data = NULL;
+    size_t encoded_size = 0;
     int is_key_frame = 0;
     uint64_t encode_start_ts_us = 0;
     uint64_t encode_done_ts_us = 0;
@@ -1108,8 +1107,8 @@ int ipcam_process_stream(IpCam *ctx,
                                      frame,
                                      encode_input,
                                      encode_input_len,
-                                     &h264_data,
-                                     &h264_len,
+                                     &encoded_data,
+                                     &encoded_size,
                                      &is_key_frame,
                                      &encode_start_ts_us,
                                      &encode_done_ts_us,
@@ -1133,7 +1132,7 @@ int ipcam_process_stream(IpCam *ctx,
         return (encode_ret < 0) ? -1 : 0;
     }
 
-    if (!h264_data || h264_len == 0)
+    if (!encoded_data || encoded_size == 0)
     {
         LOG_WARN("ipcam_process_stream failed: empty encode output stream=%d frame=%" PRIu64,
                   stream_idx,
@@ -1145,8 +1144,8 @@ int ipcam_process_stream(IpCam *ctx,
     if (enqueue_stream_packet(ctx,
                               stream_idx,
                               frame,
-                              h264_data,
-                              h264_len,
+                              encoded_data,
+                              encoded_size,
                               is_key_frame,
                               encode_start_ts_us,
                               &encoder_timing) != 0)
@@ -1154,7 +1153,7 @@ int ipcam_process_stream(IpCam *ctx,
         LOG_ERROR("ipcam_process_stream failed: enqueue stream=%d frame=%" PRIu64 " size=%zu key=%d",
                   stream_idx,
                   frame->frame_id,
-                  h264_len,
+                  encoded_size,
                   is_key_frame);
         pthread_mutex_unlock(&ctx->metrics.lock);
         return -1;
@@ -1162,7 +1161,6 @@ int ipcam_process_stream(IpCam *ctx,
 
     /*  */
     record_stream_benchmark(ctx, stream_idx, frame, encode_start_ts_us, encode_done_ts_us, &encoder_timing);
-    // maybe_record_stream_file(ctx, stream_idx, frame->frame_id, h264_data, h264_len);
     pthread_mutex_unlock(&ctx->metrics.lock);
     return 0;
 }

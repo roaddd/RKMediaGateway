@@ -324,11 +324,15 @@ static void config_report_streams(ConfigReportWriter *writer, const IpCamConfig 
                                    stream->bitrate,
                                    stream->gop,
                                    stream->rc_mode);
-        config_report_append(writer,
-                                   "  h264(profile=%d, level=%d, cabac=%s) qp(init=%d, p=[%d,%d], i=[%d,%d], step=%d)\n",
+        if (stream->codec == MEDIA_CODEC_H265)
+            config_report_append(writer, "  h265(profile=%d, level=%d)",
+                                 stream->h265_profile, stream->h265_level);
+        else
+            config_report_append(writer, "  h264(profile=%d, level=%d, cabac=%s)",
                                    stream->h264_profile,
                                    stream->h264_level,
-                                   ipcam_debug_switch_name(stream->h264_cabac_en),
+                                   ipcam_debug_switch_name(stream->h264_cabac_en));
+        config_report_append(writer, " qp(init=%d, p=[%d,%d], i=[%d,%d], step=%d)\n",
                                    stream->qp_init,
                                    stream->qp_min,
                                    stream->qp_max,
@@ -536,6 +540,12 @@ MediaResult ipcam_debug_format_config(const IpCamConfig *cfg, char *output, size
     config_report_video_defaults(writer, cfg);
     config_report_streams(writer, cfg);
     config_report_audio(writer, cfg);
+    const IpCamRecordConfig *record = &cfg->system.record;
+    config_report_section(writer, "RECORD");
+    config_report_append(writer, "  enabled=%d directory=%s stream=%s audio_group=%s segment_seconds=%d max_total_mb=%d\n",
+                         record->enabled, ipcam_debug_safe_str(record->directory),
+                         ipcam_debug_safe_str(record->stream), ipcam_debug_safe_str(record->audio_encoder_group),
+                         record->segment_seconds, record->max_total_mb);
     config_report_light_policy(writer, cfg);
     config_report_network_policy(writer, cfg);
     if (writer->result != MEDIA_OK)

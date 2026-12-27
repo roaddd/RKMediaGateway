@@ -130,6 +130,69 @@ static int test_invalid_logical_id(const char *path)
     return 0;
 }
 
+static int test_record_config(const char *path)
+{
+    IpCamConfig source = {};
+    IpCamConfig prepared = {};
+    if (def_value_init(path) != MEDIA_OK)
+        return 1;
+    def_value_get_ipcam_config(&source);
+    IpCamRecordConfig &record = source.system.record;
+    if (record.enabled || record.segment_seconds != 60 || record.max_total_mb != 4096)
+        return 1;
+    record.enabled = 1;
+    if (ipcam_prepare_config(&prepared, &source) != MEDIA_OK ||
+        prepared.system.record.stream_index != 0 ||
+        prepared.system.record.audio_group_index < 0)
+        return 1;
+    record.audio_encoder_group = "missing";
+    if (ipcam_prepare_config(&prepared, &source) == MEDIA_OK)
+        return 1;
+    record.audio_encoder_group = "";
+    if (ipcam_prepare_config(&prepared, &source) != MEDIA_OK ||
+        prepared.system.record.audio_group_index != -1)
+        return 1;
+    record.stream = "../other";
+    if (ipcam_prepare_config(&prepared, &source) == MEDIA_OK)
+        return 1;
+    std::puts("[PASS] recording resolves the configured tracks and rejects unknown sources");
+    return 0;
+}
+
+/** 验证混合编码只允许 H.264 档位被选中，并校验 HEVC profile/level。 */
+static int test_mixed_video_config(const char *path)
+{
+    IpCamConfig source = {};
+    IpCamConfig prepared = {};
+    if (def_value_init(path) != MEDIA_OK)
+        return 1;
+    def_value_get_ipcam_config(&source);
+    if (source.video.streams[0].codec != MEDIA_CODEC_H264 ||
+        source.video.streams[1].codec != MEDIA_CODEC_H264)
+        return 1;
+    source.video.streams[0].codec = MEDIA_CODEC_H265;
+    source.output.webrtc_video.active_profile = IPCAM_WEBRTC_QUALITY_SMOOTH;
+    if (ipcam_prepare_config(&prepared, &source) != MEDIA_OK ||
+        prepared.video.streams[0].codec != MEDIA_CODEC_H265 ||
+        prepared.video.streams[0].enable_webrtc || !prepared.video.streams[1].enable_webrtc)
+        return 1;
+    source.output.webrtc_video.active_profile = IPCAM_WEBRTC_QUALITY_HD;
+    if (ipcam_prepare_config(&prepared, &source) == MEDIA_OK)
+        return 1;
+    source.output.webrtc_video.active_profile = IPCAM_WEBRTC_QUALITY_SMOOTH;
+    source.output.webrtc_video.hd.stream_name = "";
+    if (ipcam_prepare_config(&prepared, &source) != MEDIA_OK)
+        return 1;
+    source.video.streams[0].h265_level = 41; /* AVC 的 4.1 数值不适用于 HEVC。 */
+    if (ipcam_prepare_config(&prepared, &source) == MEDIA_OK)
+        return 1;
+    source.video.streams[0].h265_level = 93; /* Level 3.1 不支持 1080p。 */
+    if (ipcam_prepare_config(&prepared, &source) == MEDIA_OK)
+        return 1;
+    std::puts("[PASS] mixed video config keeps WebRTC on H.264 and validates HEVC level");
+    return 0;
+}
+
 /** @brief 执行配置准备回归测试；失败直接返回非零，Release 下也保留断言。 */
 int main(int argc, char **argv)
 {
@@ -144,5 +207,7 @@ int main(int argc, char **argv)
     failures += test_smooth_binding(argv[1]);
     failures += test_disabled_binding(argv[1]);
     failures += test_invalid_logical_id(argv[1]);
+    failures += test_record_config(argv[1]);
+    failures += test_mixed_video_config(argv[1]);
     return failures ? 1 : 0;
 }

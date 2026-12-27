@@ -170,6 +170,22 @@ static int test_accept_empty_video_configuration(void) {
 }
 
 int main(void) {
+    MediaVideoEncodeCapability hevc;
+    MediaVideoCapabilityValidation mixed;
+    MediaVideoEncodeRequirement streams[] = {
+        {1, MEDIA_CODEC_H265, 1920, 1080, 30},
+        {1, MEDIA_CODEC_H264, 1280, 720, 30}
+    };
+    TEST_ASSERT(media_capability_get_video_encode(MEDIA_CODEC_H265, &hevc) == MEDIA_OK &&
+                hevc.codec == MEDIA_CODEC_H265 && hevc.verified_combination_count == 0,
+                "HEVC is available provisionally");
+    TEST_ASSERT(media_capability_validate_video_encode(streams, 2, &mixed) == MEDIA_OK &&
+                mixed.requested_pixels_per_second == 89856000 && !mixed.matched_verified_combination,
+                "accept a mixed-codec workload within the shared budget");
+    streams[0].fps = 60;
+    TEST_ASSERT(media_capability_validate_video_encode(streams, 2, &mixed) == MEDIA_ERR_UNSUPPORTED &&
+                mixed.code == MEDIA_VIDEO_CAPABILITY_AGGREGATE_LOAD_EXCEEDED,
+                "mixed codecs do not inherit the all-AVC 1080p60 exception");
     TEST_ASSERT(test_query_provisional_h264_capability() == EXIT_SUCCESS,
                 "query provisional H.264 capability test");
     TEST_ASSERT(test_accept_current_combination() == EXIT_SUCCESS,

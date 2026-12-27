@@ -169,7 +169,8 @@ static int system_debug_shell_set_log_level(void *user_data,
  */
 static int system_debug_register_debug_commands(void)
 {
-    if (regDebugCmd("setLogLevel", system_debug_shell_set_log_level, NULL) != 0)
+    if (regDebugCmdWithDescription("setLogLevel", "<0|1|2|3> - 设置日志级别（DEBUG、INFO、WARN、ERROR）",
+                                   system_debug_shell_set_log_level, NULL) != 0)
     {
         LOG_ERROR("system_debug_register_debug_commands failed: regDebugCmd setLogLevel");
         return -1;

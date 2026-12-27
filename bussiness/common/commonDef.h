@@ -43,7 +43,6 @@ typedef enum {
 #define DEFAULT_STATS_INTERVAL_SEC 1                  /* 默认运行统计打印间隔，单位秒。 */
 #define DEFAULT_CAPTURE_RETRY_MS 5                    /* 视频采集失败后的默认重试间隔，单位毫秒。 */
 #define DEFAULT_MAX_CONSECUTIVE_FAILURES 30           /* 视频采集连续失败达到该次数后认为源异常。 */
-#define DEFAULT_RECORD_FLUSH_INTERVAL_FRAMES 30       /* 录像输出默认按该帧数间隔 flush。 */
 #define DEFAULT_BENCH_ENABLE 0                        /* 默认关闭 benchmark 统计。 */
 #define DEFAULT_BENCH_SAMPLE_EVERY 1                  /* benchmark 默认采样间隔，1 表示每帧采样。 */
 #define DEFAULT_BENCH_PRINT_INTERVAL_SEC 1            /* benchmark 默认打印间隔，单位秒。 */

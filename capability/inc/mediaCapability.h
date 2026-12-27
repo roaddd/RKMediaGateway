@@ -44,7 +44,7 @@ typedef enum {
 /** 一路候选视频编码需求。 */
 typedef struct {
     int enabled;          /* 是否把该路计入编码实例和总负载。 */
-    MediaCodecType codec; /* 视频编码格式；当前RK3568能力表只接受H.264。 */
+    MediaCodecType codec; /* RK3568 视频编码格式，支持 H.264 与 H.265。 */
     int width;            /* 编码图像有效宽度，单位像素。 */
     int height;           /* 编码图像有效高度，单位像素。 */
     int fps;              /* 目标编码帧率，单位帧/秒。 */

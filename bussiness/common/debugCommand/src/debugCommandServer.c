@@ -29,6 +29,7 @@
 
 typedef struct {
     char name[64];                 /* 命令名称。 */
+    char description[192];         /* help 显示的参数用法和说明。 */
     DebugCommandHandler handler;   /* 命令处理函数。 */
     void *user_data;               /* 传给命令处理函数的业务上下文。 */
 } debugCommandEntry;
@@ -95,7 +96,7 @@ void debug_command_reply_append(char *output,
 /**
  * @brief 生成 help 命令输出。
  *
- * help 命令由 shell 命令服务内置实现，用于列出当前已经注册的命令名称。
+ * help 命令由 shell 命令服务内置实现，用于列出已注册命令及其说明。
  */
 static int debug_command_handle_help(char *reply, size_t reply_size)
 {
@@ -113,15 +114,14 @@ static int debug_command_handle_help(char *reply, size_t reply_size)
 
     server = &g_debug_command_server;
     reply[0] = '\0';
-    debug_command_reply_append(reply, &offset, "commands:\n");
+    debug_command_reply_append(reply, &offset, "commands:\n  help - 列出命令、参数和用途\n");
 
     pthread_mutex_lock(&server->lock);
     for (i = 0; i < server->command_count; ++i)
     {
-        debug_command_reply_append(reply,
-                                   &offset,
-                                   "  %s\n",
-                                   server->commands[i].name);
+        const debugCommandEntry *command = &server->commands[i];
+        debug_command_reply_append(reply, &offset, "  %s%s%s\n", command->name,
+                                   command->description[0] ? " " : "", command->description);
     }
     pthread_mutex_unlock(&server->lock);
     return MEDIA_OK;
@@ -540,14 +540,20 @@ int debug_command_server_init(const char *socket_path)
     return MEDIA_OK;
 }
 
-/**
- * @brief 注册或更新一条 shell 命令。
- *
- * 如果同名命令已经存在，则更新其处理函数和 user_data；否则新增一条注册项。
- */
 int regDebugCmd(const char *name,
                 DebugCommandHandler handler,
                 void *user_data)
+{
+    return regDebugCmdWithDescription(name, NULL, handler, user_data);
+}
+
+/**
+ * @brief 注册或更新一条 shell 命令。
+ *
+ * 如果同名命令已经存在，则更新处理函数、说明和 user_data。
+ */
+int regDebugCmdWithDescription(const char *name, const char *description,
+                               DebugCommandHandler handler, void *user_data)
 {
     debugCommandServer *server = NULL;
     int i = 0;
@@ -571,28 +577,24 @@ int regDebugCmd(const char *name,
     for (i = 0; i < server->command_count; ++i)
     {
         if (strcmp(server->commands[i].name, name) == 0)
-        {
-            server->commands[i].handler = handler;
-            server->commands[i].user_data = user_data;
-            pthread_mutex_unlock(&server->lock);
-            return MEDIA_OK;
-        }
+            break;
     }
 
-    if (server->command_count >= debug_command_MAX_COMMANDS)
+    if (i >= debug_command_MAX_COMMANDS)
     {
         pthread_mutex_unlock(&server->lock);
         LOG_ERROR("regDebugCmd failed: command table full name=%s", name);
         return MEDIA_ERR_FULL;
     }
 
-    snprintf(server->commands[server->command_count].name,
-             sizeof(server->commands[server->command_count].name),
-             "%s",
-             name);
-    server->commands[server->command_count].handler = handler;
-    server->commands[server->command_count].user_data = user_data;
-    server->command_count++;
+    debugCommandEntry *command = &server->commands[i];
+    /* 新增和覆盖共用同一套字段更新，确保 help 与实际处理函数对应。 */
+    snprintf(command->name, sizeof(command->name), "%s", name);
+    snprintf(command->description, sizeof(command->description), "%s", description ? description : "");
+    command->handler = handler;
+    command->user_data = user_data;
+    if (i == server->command_count)
+        server->command_count++;
     pthread_mutex_unlock(&server->lock);
     return MEDIA_OK;
 }

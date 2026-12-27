@@ -49,7 +49,9 @@ typedef struct {
     int h264_profile;                 /* H264 Profile（用于本地编码模式）。 */
     int h264_level;                   /* H264 Level（用于本地编码模式）。 */
     int h264_cabac_en;                /* CABAC 开关（用于本地编码模式）。 */
-    int external_media_input;         /* 1: 外部注入 H264，不初始化 V4L2/MPP。 */
+    int external_media_input;         /* 1: 外部注入 Annex-B，不初始化 V4L2/MPP。 */
+    MediaCodecType video_codec;        /* PS 内的视频编码；本地编码与旧调用方默认 H.264。 */
+    MediaCodecType audio_codec;        /* 绑定的 G.711 类型；NONE 时无预声明的音频轨。 */
 } Gb28181DeviceConfig;
 
 /**
@@ -152,6 +154,10 @@ int gb28181_device_send_h264(Gb28181DeviceCtx *ctx,
                              size_t h264_len,
                              int is_key_frame,
                              uint64_t pts_us);
+
+/** 使用设备配置的视频编码发送完整 Annex-B 访问单元，PTS 单位微秒。 */
+int gb28181_device_send_video(Gb28181DeviceCtx *ctx, const uint8_t *data, size_t size,
+                              int is_key_frame, uint64_t pts_us);
 
 /**
  * @brief 外部输入 G711 音频帧并发送为 GB28181 PS/RTP。

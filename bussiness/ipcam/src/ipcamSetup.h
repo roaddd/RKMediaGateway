@@ -21,7 +21,7 @@ int init_ipcam_audio(IpCam *ctx);
 int init_ipcam_audio_talkback(IpCam *ctx);
 int init_ipcam_outputs(IpCam *ctx);
 void deinit_ipcam_outputs(IpCam *ctx);
-int init_ipcam_record_file(IpCam *ctx);
+int init_ipcam_record(IpCam *ctx);
 int init_ipcam_runtime_stats(IpCam *ctx);
 
 #ifdef __cplusplus

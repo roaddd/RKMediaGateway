@@ -13,10 +13,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <time.h>
+#include <openssl/evp.h>
 
 #include "commonDef.h"
 #include "logger.h"
+#include "mediaHevc.h"
 #include "rtsp_server_api.h"
 #include "util.h"
 
@@ -47,6 +50,8 @@ typedef struct {
     atomic_ullong idr_play_ts_us;                          /* 本次 IDR 对应的播放通知时间。 */
     atomic_ullong external_idr_request_ts_us;              /* 外部IDR请求被消费并准备向编码器请求时刻。 */
     int unsupported_audio_warned;                           /* 避免不支持的音频格式反复刷日志。 */
+    MediaHevcConfig hevc;         /* 当前 VPS/SPS/PPS，setup 初始化后由发送线程更新。 */
+    char hevc_fmtp[RTSP_VIDEO_FMTP_CAPACITY]; /* 注册时传入，参数集变化后同步给 RTSP 服务。 */
 } RtspOutputImpl;
 
 static RtspSharedServer g_rtsp_shared_server;
@@ -270,13 +275,84 @@ static void rtsp_output_report_first_keyframe_after_idr(RtspOutputImpl *impl, co
            detect_to_send);
 }
 
-/* 发送一帧 H264 视频到 RTSP server；返回 MEDIA_OK 或统一错误码。 */
+/**
+ * @brief 按 RFC 7798 生成参数集的 SDP 文本。
+ * @param impl RTSP 输出实例，保存原参数集和 SDP。
+ * @param data 借用的 Annex-B 参数集或完整 IDR。
+ * @param size 输入字节数。
+ * @return 已更新或内容相同为 0，解析、编码或发布失败为 -1。
+ */
+static int rtsp_output_update_hevc_fmtp(RtspOutputImpl *impl, const uint8_t *data, size_t size)
+{
+    /* 先处理副本，格式错误或 RTSP 拒绝更新时保留原有信令。 */
+    MediaHevcConfig current = impl->hevc;
+    size_t offset = 0;
+    MediaHevcNal nal;
+    int result, changed = 0;
+    while ((result = media_hevc_next_nal(data, size, &offset, &nal)) > 0) {
+        result = media_hevc_update_config(&current, &nal);
+        if (result < 0)
+            return -1;
+        changed |= result;
+    }
+    if (result < 0)
+        return -1;
+    if (!media_hevc_config_ready(&current)) {
+        LOG_ERROR("RTSP HEVC SDP missing required parameter sets size=%zu", size);
+        return -1;
+    }
+    if (!changed)
+        return 0;
+
+    static const char *const names[] = {"sprop-vps=", ";sprop-sps=", ";sprop-pps="};
+    char fmtp[RTSP_VIDEO_FMTP_CAPACITY];
+    size_t index = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        const MediaHevcParameterSet *set = &current.sets[i];
+        size_t name_length = strlen(names[i]);
+        size_t encoded_length = 4 * ((set->size + 2) / 3);
+        if (name_length + encoded_length >= sizeof(fmtp) - index) {
+            LOG_ERROR("RTSP HEVC fmtp exceeds capacity parameter_set=%u bytes=%zu", i, encoded_length);
+            return -1;
+        }
+        memcpy(fmtp + index, names[i], name_length);
+        index += name_length;
+        if (EVP_EncodeBlock((uint8_t *)fmtp + index, set->data, (int)set->size) != (int)encoded_length) {
+            LOG_ERROR("RTSP HEVC Base64 encoding failed parameter_set=%u bytes=%zu", i, set->size);
+            return -1;
+        }
+        index += encoded_length;
+    }
+    if (impl->stream && rtspStreamSetVideoFmtp(impl->stream, fmtp) != 0)
+        return -1;
+    memcpy(impl->hevc_fmtp, fmtp, index + 1);
+    impl->hevc = current;
+    return 0;
+}
+
+/**
+ * @brief 将完整访问单元交给 RTSP 库，由注册的编码决定 RTP 分包。
+ * @param impl 已注册的 RTSP 输出。
+ * @param packet 借用的视频包。
+ * @return 成功或跳过其他编码为 MEDIA_OK，提交失败为 MEDIA_ERR。
+ */
 static int rtsp_output_send_video_packet(RtspOutputImpl *impl, const MediaPacket *packet) {
     RtspMediaFrame frame;
     int ret = MEDIA_OK;
 
-    if (packet->codec != MEDIA_CODEC_H264) {
+    if (packet->codec != impl->config.video_codec) {
         return MEDIA_OK;
+    }
+    /* RTSP 接口用 int 表示长度，先检查再转换，避免超大包被截断。 */
+    if (packet->buffer->size > INT_MAX) {
+        LOG_ERROR("RTSP video frame too large session=%s frame=%" PRIu64 " bytes=%zu",
+                  impl->config.session_name, packet->frame_id, packet->buffer->size);
+        return MEDIA_ERR;
+    }
+    if (packet->codec == MEDIA_CODEC_H265 && packet->is_key_frame &&
+        rtsp_output_update_hevc_fmtp(impl, packet->buffer->data, packet->buffer->size) != 0) {
+        LOG_ERROR("RTSP HEVC parameter set update failed session=%s", impl->config.session_name);
+        return MEDIA_ERR;
     }
 
     rtsp_output_report_first_keyframe_after_idr(impl, packet);
@@ -287,9 +363,15 @@ static int rtsp_output_send_video_packet(RtspOutputImpl *impl, const MediaPacket
     frame.data = (uint8_t *)packet->buffer->data;
     frame.data_len = (int)packet->buffer->size;
     frame.pts_us = packet->pts_us;
-    ret = rtspStreamSendVideoFrame(impl->stream, &frame);
-    if (ret < 0)
+    /* 播放回调请求 IDR；服务只让新 HEVC 观看者等待，已有观看者继续接收。 */
+    ret = packet->codec == MEDIA_CODEC_H265 ?
+          rtspStreamSendVideoAccessUnit(impl->stream, &frame, packet->is_key_frame) :
+          rtspStreamSendVideoFrame(impl->stream, &frame);
+    if (ret < 0) {
+        LOG_ERROR("RTSP video submission failed session=%s frame=%" PRIu64 " codec=%d ret=%d",
+                  impl->config.session_name, packet->frame_id, packet->codec, ret);
         return MEDIA_ERR;
+    }
     return MEDIA_OK;
 }
 
@@ -428,7 +510,8 @@ static int rtsp_output_start(MediaOutput *output) {
 
     RtspStreamConfig stream_config = RTSP_STREAM_CONFIG_INIT;
     stream_config.stream_path = impl->config.session_name;
-    stream_config.video_codec = VIDEO_H264;
+    stream_config.video_codec = impl->config.video_codec == MEDIA_CODEC_H265 ? VIDEO_H265 : VIDEO_H264;
+    stream_config.video_fmtp = impl->config.video_codec == MEDIA_CODEC_H265 ? impl->hevc_fmtp : NULL;
     stream_config.on_play = rtsp_output_on_play;
     stream_config.userdata = impl;
     rtsp_output_configure_audio(&impl->config, &stream_config.audio);
@@ -707,6 +790,18 @@ int media_output_setup_rtsp(MediaOutput *output, const MediaOutputRtspConfig *co
     if (config) {
         impl->config = *config;
     }
+    if (impl->config.video_codec == MEDIA_CODEC_NONE)
+        impl->config.video_codec = MEDIA_CODEC_H264;
+    if (impl->config.video_codec == MEDIA_CODEC_H265 &&
+        (!impl->config.hevc_header_size ||
+         rtsp_output_update_hevc_fmtp(impl, impl->config.hevc_header, impl->config.hevc_header_size) != 0)) {
+        LOG_ERROR("RTSP HEVC setup requires valid VPS/SPS/PPS for DESCRIBE");
+        free(impl);
+        return MEDIA_ERR_INVALID_CONFIG;
+    }
+    /* 参数集已经复制到 impl。初始化调用方可以释放原始 Annex-B 缓冲。 */
+    impl->config.hevc_header = NULL;
+    impl->config.hevc_header_size = 0;
     if (!impl->config.name) {
         impl->config.name = DEFAULT_RTSP_OUTPUT_NAME;
     }

@@ -7,6 +7,8 @@
 #include "rk_mpi.h"
 #include "rk_venc_rc.h"
 #include "mediaControlMessage.h"
+#include "mediaHevc.h"
+#include "mediaPacket.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -89,6 +91,7 @@ typedef struct {
 typedef struct {
     uint8_t *packet_cache;      /* 编码输出缓存，保存导出的 Annex-B 码流。 */
     size_t packet_cache_size;   /* packet_cache 当前容量。 */
+    MediaHevcConfig hevc;       /* 由 SDK 读回、由码流更新的参数集，补足缺少头部的 IDR。 */
 } MppEncoderOutputCache;
 
 typedef struct {
@@ -98,6 +101,7 @@ typedef struct {
     MppEncoderQpState qp;        /* FIXQP/码控 QP 基线和当前参数。 */
     MppEncoderRuntimeState runtime; /* 编码运行时状态，例如递增 PTS。 */
     MppEncoderOutputCache output;   /* 编码输出缓存。 */
+    MediaCodecType codec;           /* 已初始化的编码类型，决定 NAL 头和关键帧语义。 */
 } MppEncoderCtx;
 
 typedef struct {
@@ -113,6 +117,9 @@ typedef struct {
     int qp_max_step;    /* 相邻帧最大 QP 变化步长；<=0 表示使用 MPP 默认值。 */
     int input_hor_stride; /* 输入 buffer 水平 stride；<=0 表示默认 16 对齐。 */
     int input_ver_stride; /* 输入 buffer 垂直 stride；<=0 表示默认 16 对齐。 */
+    MediaCodecType codec; /* 目标视频编码，零值使用旧版 H.264 默认。 */
+    int h265_profile;    /* HEVC profile_idc，零值使用 8-bit Main。 */
+    int h265_level;      /* HEVC level_idc，零值使用 123（Level 4.1）。 */
 } MppEncoderOptions;
 
 typedef struct {
@@ -150,6 +157,9 @@ typedef struct {
     int h264_profile;           /* MPP 当前配置中的 H.264 profile。 */
     int h264_level;             /* MPP 当前配置中的 H.264 level。 */
     int h264_cabac_en;          /* MPP 当前配置中的 CABAC 开关。 */
+    MediaCodecType codec;       /* 说明本次读回的 profile/level 字段属于哪个编码。 */
+    int h265_profile;           /* MPP 当前配置中的 HEVC profile_idc。 */
+    int h265_level;             /* MPP 当前配置中的 HEVC level_idc。 */
 } MppEncoderRealtimeParams;
 
 int mpp_encoder_init(MppEncoderCtx *enc,
@@ -162,17 +172,17 @@ int mpp_encoder_init(MppEncoderCtx *enc,
 void mpp_encoder_deinit(MppEncoderCtx *enc);
 
 /*
- * 编码一帧 NV12 数据，输出 Annex-B H264 码流。
+ * 编码一帧 NV12 数据，输出本编码实例对应的 Annex-B 访问单元。
  * nv12_data/nv12_len: 输入原始帧数据。
- * h264_data/h264_len: 输出码流指针和长度（内存由编码器内部管理，下次调用可能被覆盖）。
+ * encoded_data/encoded_size: 输出码流指针和长度（内存由编码器内部管理，下次调用可能被覆盖）。
  * is_key_frame: 是否关键帧（可选，传 NULL 表示不关心）。
  */
 int mpp_encoder_encode_frame(MppEncoderCtx *enc,
                              const uint8_t *nv12_data,
                              size_t nv12_len,
                              uint64_t frame_id,
-                             uint8_t **h264_data,
-                             size_t *h264_len,
+                             uint8_t **encoded_data,
+                             size_t *encoded_size,
                              int *is_key_frame,
                              uint64_t *encode_start_ts_us,
                              uint64_t *encode_done_ts_us,
@@ -189,8 +199,8 @@ int mpp_encoder_encode_dmabuf(MppEncoderCtx *enc,
                               int dmabuf_fd,
                               size_t dmabuf_size,
                               uint64_t frame_id,
-                              uint8_t **h264_data,
-                              size_t *h264_len,
+                              uint8_t **encoded_data,
+                              size_t *encoded_size,
                               int *is_key_frame,
                               uint64_t *encode_start_ts_us,
                               uint64_t *encode_done_ts_us,
@@ -201,6 +211,9 @@ int mpp_encoder_encode_dmabuf(MppEncoderCtx *enc,
  * 常用于会话刚建立时快速给下游提供可解码起点。
  */
 int mpp_encoder_request_idr(MppEncoderCtx *enc);
+
+/** 初始化后、编码线程启动前，将缓存的 HEVC Annex-B 参数集复制到调用方缓冲。 */
+int mpp_encoder_get_hevc_header(const MppEncoderCtx *enc, uint8_t *data, size_t capacity, size_t *length);
 
 /*
  * 运行时更新编码目标码率。

@@ -7,19 +7,19 @@
 [webrtc.cloud]
 # 启用任意 WebRTC 输出前必须填写以下三项。
 # 联调阶段可使用 ws://服务器:测试端口/device；正式部署必须改为可信 wss:// 地址。
-url = "ws://XXX:18080/device"
-device_id = "rk3568-001"
+url = ""
+device_id = ""
 # 只填写设备凭据文件路径，真实 Token 不写入本文件或 Git。
-token_file = "/etc/ipcam/secrets/webrtc_device.token"
+token_file = ""
 
 [webrtc.ice]
 # 云端模式按需填写；地址和端口不包含 stun:/turn: 前缀。
-stun_host = "XXX"
+stun_host = ""
 stun_port = 3478
-turn_host = "XXX"
+turn_host = ""
 turn_port = 3478
-turn_username = "user"
-turn_password_file = "/etc/ipcam/secrets/turn_password"
+turn_username = ""
+turn_password_file = ""
 # 仅用于验证 TURN 路径；开启时必须配置 TURN。
 relay_only = false
 
@@ -47,12 +47,6 @@ capture_retry_ms = 5
 
 # DEVICE_MAX_CONSECUTIVE_FAILURES: 视频采集连续失败达到该次数后认为采集源异常。
 max_consecutive_failures = 30
-
-# DEVICE_RECORD_FILE_PATH: 本地录像文件路径，留空表示不录像。
-record_file_path = ""
-
-# DEVICE_RECORD_FLUSH_INTERVAL_FRAMES: 本地录像每写入多少帧执行一次 flush。
-record_flush_interval_frames = 30
 
 # DEVICE_CONFIG_FILE_PATH: 配置文件路径，用于加载配置和日志展示。
 config_file_path = "ipcam.toml"
@@ -92,10 +86,10 @@ enable_rtsp = 1
 enable_rtmp = 0
 
 # DEVICE_ENABLE_GB28181: 是否启用 GB28181 输出。
-enable_gb28181 = 1
+enable_gb28181 = 0
 
 # DEVICE_ENABLE_WEBRTC: 是否启用 WebRTC 浏览器输出。
-enable_webrtc = 1
+enable_webrtc = 0
 
 # DEVICE_FPS: 帧率。
 fps = 30
@@ -139,6 +133,22 @@ qp_max_step = 8
 # =============================================================================
 # 日志参数
 # =============================================================================
+[record]
+# 本地 fMP4 录像。确认使用普通目录时才将 mount_point 显式设为空字符串。
+enable = false
+directory = "/mnt/sdcard/record"
+mount_point = "/mnt/sdcard"
+stream = "main"
+audio_encoder_group = "aac_48k_mono"
+segment_seconds = 60
+segment_max_bytes = 0
+max_total_mb = 4096
+min_free_mb = 128
+retry_interval_ms = 5000
+queue_max_bytes = 4194304
+# 按 fragment 同步到介质，用于目标卡的掉电验证。
+sync_fragments = false
+
 [log]
 # LOG_LEVEL: 0=debug, 1=info, 2=warn, 3=error
 level = 1
@@ -563,6 +573,11 @@ opus_application = 1
 # 主码流基础编码参数
 # =============================================================================
 [stream.main]
+# 视频编码采用 "h264" 或 "h265"。混合编码的板端验收从主路 1080p30 开始。
+codec = "h264"
+# HEVC Main（8-bit NV12）。Level 使用 general_level_idc，123 表示 4.1。
+h265_profile = 1
+h265_level = 123
 # main 码流
 # STREAM_MAIN_ENABLE: 是否启用该对象。
 enable = 1
@@ -746,10 +761,10 @@ server_port = 8554
 auth_enable = 0
 
 # STREAM_MAIN_RTSP_USER: 认证用户名。
-user = "admin"
+user = ""
 
 # STREAM_MAIN_RTSP_PASSWORD: 认证密码。
-password = 123456
+password = ""
 
 # STREAM_MAIN_RTSP_QUEUE_CAPACITY: 输出队列容量。
 queue_capacity = 32
@@ -791,6 +806,8 @@ video_bitrate = 2097152
 
 # STREAM_MAIN_RTMP_VIDEO_CODEC_NAME: 视频编码名称。
 video_codec_name = "H264"
+# HEVC 默认走 Enhanced RTMP hvc1。接收端明确需要 FLV CodecID 12 时设为 1。
+hevc_legacy_flv = 0
 
 # STREAM_MAIN_RTMP_ENCODER_NAME: 编码器名称。
 encoder_name = "RK-IPC"
@@ -821,25 +838,25 @@ audio_encoder_group = "g711a_8k_mono"
 name = "gb28181-main"
 
 # STREAM_MAIN_GB28181_SERVER_IP: 服务器 IP。
-server_ip = "192.168.1.1"
+server_ip = "127.0.0.1"
 
 # STREAM_MAIN_GB28181_SERVER_PORT: 服务器端口。
 server_port = 5060
 
 # STREAM_MAIN_GB28181_SERVER_DOMAIN: GB28181 服务器域。
-server_domain = 3402000000
+server_domain = ""
 
 # STREAM_MAIN_GB28181_SERVER_ID: GB28181 服务器 ID。
-server_id = 34020000002000000001
+server_id = ""
 
 # STREAM_MAIN_GB28181_DEVICE_ID: GB28181 设备 ID。
-device_id = 34020000001320000001
+device_id = ""
 
 # STREAM_MAIN_GB28181_DEVICE_DOMAIN: GB28181 设备域。
-device_domain = 3402000000
+device_domain = ""
 
 # STREAM_MAIN_GB28181_DEVICE_PASSWORD: GB28181 设备密码。
-device_password = 12345678
+device_password = ""
 
 # STREAM_MAIN_GB28181_BIND_IP: 本地绑定 IP。
 bind_ip = "0.0.0.0"
@@ -848,10 +865,10 @@ bind_ip = "0.0.0.0"
 local_sip_port = 5060
 
 # STREAM_MAIN_GB28181_CONTACT_IP: SIP Contact IP。
-contact_ip = "192.168.1.100"
+contact_ip = "127.0.0.1"
 
 # STREAM_MAIN_GB28181_MEDIA_IP: RTP 媒体 IP。
-media_ip = "192.168.1.100"
+media_ip = "127.0.0.1"
 
 # STREAM_MAIN_GB28181_MEDIA_PORT: RTP 媒体端口。
 media_port = 30000
@@ -878,7 +895,7 @@ model = "RK-IPC"
 firmware = "1.0.0"
 
 # STREAM_MAIN_GB28181_CHANNEL_ID: GB28181 通道 ID。
-channel_id = 34020000001320000001
+channel_id = ""
 
 # STREAM_MAIN_GB28181_USER_AGENT: SIP User-Agent。
 user_agent = "RK-IPC-GB28181/1.0"
@@ -890,6 +907,10 @@ queue_capacity = 64
 # 子码流基础编码参数
 # =============================================================================
 [stream.sub]
+# WebRTC 绑定的码流使用 "h264"。
+codec = "h264"
+h265_profile = 1
+h265_level = 123
 # sub 码流
 # STREAM_SUB_ENABLE: 是否启用该对象。
 enable = 1
@@ -1072,10 +1093,10 @@ server_port = 8554
 auth_enable = 0
 
 # STREAM_SUB_RTSP_USER: 认证用户名。
-user = "admin"
+user = ""
 
 # STREAM_SUB_RTSP_PASSWORD: 认证密码。
-password = 123456
+password = ""
 
 # STREAM_SUB_RTSP_QUEUE_CAPACITY: 输出队列容量。
 queue_capacity = 32
@@ -1117,6 +1138,7 @@ video_bitrate = 1048576
 
 # STREAM_SUB_RTMP_VIDEO_CODEC_NAME: 视频编码名称。
 video_codec_name = "H264"
+hevc_legacy_flv = 0
 
 # STREAM_SUB_RTMP_ENCODER_NAME: 编码器名称。
 encoder_name = "RK-IPC"

@@ -20,7 +20,9 @@ typedef enum {
     MEDIA_CODEC_PCM_S16LE = 3, /* PCM S16LE 原始音频 */
     MEDIA_CODEC_G711A = 4,     /* G.711 A-law 音频 */
     MEDIA_CODEC_G711U = 5,     /* G.711 mu-law 音频 */
-    MEDIA_CODEC_OPUS = 6       /* Opus 音频编码 */
+    MEDIA_CODEC_OPUS = 6,      /* Opus 音频编码 */
+    MEDIA_CODEC_H265 = 7,      /* H.265/HEVC 视频编码 */
+    MEDIA_CODEC_INVALID = 255  /* 配置文本无法映射到已知编码类型 */
 } MediaCodecType;
 
 typedef struct MediaBuffer {

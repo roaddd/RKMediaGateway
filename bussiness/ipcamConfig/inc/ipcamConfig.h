@@ -221,6 +221,9 @@ typedef struct {
     int bitrate;                     /* 该码流目标码率，单位 bit/s。 */
     int gop;                         /* 该码流 GOP 长度。 */
     int rc_mode;                     /* 该码流码率控制模式。 */
+    MediaCodecType codec;            /* 本路视频编码，零值兼容旧调用方并解析为 H.264。 */
+    int h265_profile;                /* HEVC general_profile_idc，当前支持 8-bit Main。 */
+    int h265_level;                  /* HEVC general_level_idc，例如 123 表示 Level 4.1。 */
     int h264_profile;                /* 该码流 H264 profile。 */
     int h264_level;                  /* 该码流 H264 level。 */
     int h264_cabac_en;               /* 该码流是否启用 CABAC。 */
@@ -298,8 +301,21 @@ typedef struct {
 } IpCamRuntimeConfig;
 
 typedef struct {
-    const char *file_path;           /* 本地录像文件路径，为空则不录制。 */
-    int flush_interval_frames;       /* 本地录像每隔多少帧执行一次 fflush。 */
+    int enabled;
+    const char *directory;
+    const char *mount_point;         /* 为空时允许普通目录。 */
+    const char *stream;
+    const char *audio_encoder_group; /* 为空时只录视频。 */
+    const char *legacy_file_path;
+    int segment_seconds;
+    uint64_t segment_max_bytes;
+    int max_total_mb;
+    int min_free_mb;
+    int retry_interval_ms;
+    int queue_max_bytes;
+    int sync_fragments;
+    int stream_index;
+    int audio_group_index;
 } IpCamRecordConfig;
 
 typedef struct {

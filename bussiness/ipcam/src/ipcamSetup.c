@@ -34,6 +34,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "ipcamSetup.h"
+#include "record.h"
 #include "ipcamControl.h"
 
 /**
@@ -155,7 +156,17 @@ static int setup_outputs_for_stream(IpCam *ctx, int stream_idx)
         }
         output_config.type = MEDIA_OUTPUT_TYPE_RTSP;
         output_config.protocol.rtsp = s->rtsp;
+        output_config.protocol.rtsp.video_codec = ctx->video.streams[stream_idx].encoder.codec;
         output_config.protocol.rtsp.feedback_holder = &ctx->output.network_feedback_holder;
+        /* 编码线程尚未启动，可同步拿到首次 DESCRIBE 需要的参数集。 */
+        uint8_t hevc_header[16 * 1024];
+        if (output_config.protocol.rtsp.video_codec == MEDIA_CODEC_H265)
+        {
+            if (mpp_encoder_get_hevc_header(&ctx->video.streams[stream_idx].encoder, hevc_header,
+                                            sizeof(hevc_header), &output_config.protocol.rtsp.hevc_header_size) != 0)
+                return -1;
+            output_config.protocol.rtsp.hevc_header = hevc_header;
+        }
         if (audio_group)
         {
             output_config.protocol.rtsp.audio_codec = audio_group->encoder.codec;
@@ -202,6 +213,7 @@ static int setup_outputs_for_stream(IpCam *ctx, int stream_idx)
         }
         output_config.type = MEDIA_OUTPUT_TYPE_RTMP;
         output_config.protocol.rtmp = s->rtmp;
+        output_config.protocol.rtmp.video_codec = ctx->video.streams[stream_idx].encoder.codec;
         output_config.protocol.rtmp.audio_enabled = audio_group ? 1 : 0;
         if (media_output_setup(&ctx->output.channels[ctx->output.count].output, &output_config) != 0)
         {
@@ -236,6 +248,8 @@ static int setup_outputs_for_stream(IpCam *ctx, int stream_idx)
         }
         output_config.type = MEDIA_OUTPUT_TYPE_GB28181;
         output_config.protocol.gb28181 = s->gb28181;
+        output_config.protocol.gb28181.video_codec = ctx->video.streams[stream_idx].encoder.codec;
+        output_config.protocol.gb28181.audio_codec = audio_group ? audio_group->encoder.codec : MEDIA_CODEC_NONE;
         if (media_output_setup(&ctx->output.channels[ctx->output.count].output, &output_config) != 0)
         {
             LOG_ERROR("setup_outputs_for_stream failed: setup GB28181 stream=%d name=%s",
@@ -412,7 +426,7 @@ static int setup_outputs(IpCam *ctx)
             return -1;
         }
     }
-    if (ctx->output.count <= 0)
+    if (ctx->output.count <= 0 && !ctx->config.system.record.enabled)
     {
         LOG_ERROR("setup_outputs failed: no enabled output configured");
         return -1;
@@ -836,6 +850,9 @@ static int audio_encoder_group_is_referenced(const IpCamConfig *config,
 
     if (!config || !group_name || group_name[0] == '\0')
         return 0;
+    if (config->system.record.enabled && config->system.record.audio_encoder_group &&
+        strcmp(config->system.record.audio_encoder_group, group_name) == 0)
+        return 1;
     for (i = 0; i < config->video.stream_count; ++i)
     {
         stream = &config->video.streams[i];
@@ -1169,23 +1186,45 @@ void deinit_ipcam_outputs(IpCam *ctx)
     }
 }
 /**
- * @description: 按配置打开本地录像文件。
+ * @brief 绑定已准备的视频流和运行时音频组，启动异步录像线程。
+ * @note 存储不可用由录像线程报告并重试，不影响预览启动。
  */
-int init_ipcam_record_file(IpCam *ctx)
+int init_ipcam_record(IpCam *ctx)
 {
-    if (ctx->config.system.record.file_path && ctx->config.system.record.file_path[0] != '\0')
+    const IpCamRecordConfig *source = &ctx->config.system.record;
+    if (source->legacy_file_path && source->legacy_file_path[0])
+        LOG_WARN("device.record_file_path is deprecated; use [record] for fMP4");
+    if (!source->enabled)
+        return 0;
+
+    const IpCamStreamConfig *stream = &ctx->config.video.streams[source->stream_index];
+    RecordConfig config = {0};
+    config.directory = source->directory;
+    config.mount_point = source->mount_point;
+    config.stream = source->stream;
+    config.stream_index = source->stream_index;
+    config.width = stream->width;
+    config.height = stream->height;
+    config.fps = stream->fps;
+    config.video_codec = ctx->video.streams[source->stream_index].encoder.codec;
+    config.segment_seconds = source->segment_seconds;
+    config.segment_max_bytes = source->segment_max_bytes;
+    config.max_total_bytes = (uint64_t)source->max_total_mb * 1024 * 1024;
+    config.min_free_bytes = (uint64_t)source->min_free_mb * 1024 * 1024;
+    config.retry_interval_ms = source->retry_interval_ms;
+    config.queue_max_bytes = source->queue_max_bytes;
+    config.sync_fragments = source->sync_fragments;
+    if (source->audio_group_index >= 0)
     {
-        ctx->record_fp = fopen(ctx->config.system.record.file_path, "ab");
-        if (!ctx->record_fp)
+        config.audio_group = ctx->audio.encoder_group_ids[source->audio_group_index];
+        if (config.audio_group == AUDIO_ENCODER_INVALID_GROUP_ID)
         {
-            LOG_ERROR("init ipcam record file failed: open record file path=%s errno=%d(%s)",
-                      ctx->config.system.record.file_path,
-                      errno,
-                      strerror(errno));
+            LOG_ERROR("record init failed: AAC group %s did not start", source->audio_encoder_group);
             return -1;
         }
     }
-    return 0;
+    ctx->record = record_create(&config);
+    return ctx->record ? 0 : -1;
 }
 /**
  * @description: 初始化运行期统计和 benchmark 窗口。

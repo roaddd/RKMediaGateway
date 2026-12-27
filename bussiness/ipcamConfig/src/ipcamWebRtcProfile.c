@@ -93,6 +93,11 @@ static int find_enabled_stream_by_name(const IpCamConfig *config,
     return -1;
 }
 
+/**
+ * @brief 解析 WebRTC 质量档位并启用当前选择的 H.264 码流。
+ * @param[in,out] config 设备配置，成功时写入所选下标及各路 WebRTC 启用标志。
+ * @return 成功或 WebRTC 已关闭时为 0，档位或码流配置错误为 -1。
+ */
 int ipcam_resolve_webrtc_video_binding(IpCamConfig *config)
 {
     IpCamWebRtcVideoBindingConfig *binding = NULL;
@@ -126,75 +131,66 @@ int ipcam_resolve_webrtc_video_binding(IpCamConfig *config)
                   binding->active_profile);
         return -1;
     }
-    if (!binding->smooth.stream_name || binding->smooth.stream_name[0] == '\0' ||
-        !binding->hd.stream_name || binding->hd.stream_name[0] == '\0')
+    const char *names[] = {binding->smooth.stream_name, binding->hd.stream_name};
+    int indices[] = {-1, -1};
+    /* 空名称表示该档位未配置。混合编码时只需为 WebRTC 配置 H.264 档位。 */
+    for (int profile = 0; profile < IPCAM_WEBRTC_QUALITY_BUTT; ++profile)
     {
-        LOG_ERROR("WebRTC video binding invalid: smooth and hd stream names must be set");
+        if (!names[profile] || !names[profile][0])
+            continue;
+        indices[profile] = find_enabled_stream_by_name(config, names[profile]);
+        if (indices[profile] < 0)
+            return -1;
+        const IpCamStreamConfig *stream = &config->video.streams[indices[profile]];
+        if (stream->codec == MEDIA_CODEC_H265)
+            indices[profile] = -1; /* 保留原档位名称，切换至此档位时给出明确错误。 */
+    }
+    smooth_stream_index = indices[IPCAM_WEBRTC_QUALITY_SMOOTH];
+    hd_stream_index = indices[IPCAM_WEBRTC_QUALITY_HD];
+    selected_stream_index = indices[binding->active_profile];
+    selected_stream_name = names[binding->active_profile];
+    if (selected_stream_index < 0)
+    {
+        LOG_ERROR("WebRTC video binding invalid: active profile=%s requires an H.264 stream",
+                  webrtc_quality_profile_name(binding->active_profile));
         return -1;
     }
-    if (strcmp(binding->smooth.stream_name, binding->hd.stream_name) == 0)
+    if (smooth_stream_index >= 0 && smooth_stream_index == hd_stream_index)
     {
         LOG_ERROR("WebRTC video binding invalid: smooth and hd both reference stream=%s",
                   binding->smooth.stream_name);
         return -1;
     }
 
-    /* 启动时同时解析两个档位，避免以后切换配置才发现备用码流不存在。 */
-    smooth_stream_index = find_enabled_stream_by_name(config, binding->smooth.stream_name);
-    if (smooth_stream_index < 0)
+    for (int profile = 0; profile < IPCAM_WEBRTC_QUALITY_BUTT; ++profile)
     {
-        LOG_ERROR("WebRTC smooth profile binding failed: stream=%s",
-                  binding->smooth.stream_name);
-        return -1;
-    }
-    hd_stream_index = find_enabled_stream_by_name(config, binding->hd.stream_name);
-    if (hd_stream_index < 0)
-    {
-        LOG_ERROR("WebRTC hd profile binding failed: stream=%s",
-                  binding->hd.stream_name);
-        return -1;
-    }
-
-    smooth_stream = &config->video.streams[smooth_stream_index];
-    hd_stream = &config->video.streams[hd_stream_index];
-    if (validate_webrtc_output_config(&smooth_stream->webrtc, smooth_stream_index) != 0 ||
-        validate_webrtc_output_config(&hd_stream->webrtc, hd_stream_index) != 0)
-    {
-        LOG_ERROR("WebRTC video binding invalid: smooth or hd output configuration failed validation");
-        return -1;
+        if (indices[profile] < 0)
+            continue;
+        const IpCamStreamConfig *stream = &config->video.streams[indices[profile]];
+        if (validate_webrtc_output_config(&stream->webrtc, indices[profile]) != 0)
+            return -1;
+        /* RTP 时钟配置须与码流帧率一致，避免浏览器用错播放节奏。 */
+        if (stream->webrtc.media.video_fps != stream->fps)
+        {
+            LOG_ERROR("WebRTC video binding invalid: stream=%s RTP fps=%d encoder fps=%d",
+                      names[profile], stream->webrtc.media.video_fps, stream->fps);
+            return -1;
+        }
     }
 
-    /* RTP时钟配置必须与实际编码流帧率一致，防止接收端计算出错误的播放节奏。 */
-    if (smooth_stream->webrtc.media.video_fps != smooth_stream->fps ||
-        hd_stream->webrtc.media.video_fps != hd_stream->fps)
+    /* 两个档位都可用时，云端和浏览器继续使用同一个逻辑 stream_id。 */
+    if (smooth_stream_index >= 0 && hd_stream_index >= 0)
     {
-        LOG_ERROR("WebRTC video binding invalid: RTP fps must match bound stream fps smooth=%d/%d hd=%d/%d",
-                  smooth_stream->webrtc.media.video_fps,
-                  smooth_stream->fps,
-                  hd_stream->webrtc.media.video_fps,
-                  hd_stream->fps);
-        return -1;
-    }
-
-    /* 两档只切换内部物理码流，云端和浏览器继续使用同一个逻辑stream_id。 */
-    if (strcmp(smooth_stream->webrtc.signaling.stream_id,
-               hd_stream->webrtc.signaling.stream_id) != 0)
-    {
-        LOG_ERROR("WebRTC video binding invalid: quality profiles must share one logical stream_id smooth=%s hd=%s",
-                  smooth_stream->webrtc.signaling.stream_id,
-                  hd_stream->webrtc.signaling.stream_id);
-        return -1;
-    }
-
-    if (binding->active_profile == IPCAM_WEBRTC_QUALITY_SMOOTH)
-    {
-        selected_stream_index = smooth_stream_index;
-        selected_stream_name = binding->smooth.stream_name;
-    }
-    else
-    {
-        selected_stream_index = hd_stream_index;
-        selected_stream_name = binding->hd.stream_name;
+        smooth_stream = &config->video.streams[smooth_stream_index];
+        hd_stream = &config->video.streams[hd_stream_index];
+        if (strcmp(smooth_stream->webrtc.signaling.stream_id,
+                   hd_stream->webrtc.signaling.stream_id) != 0)
+        {
+            LOG_ERROR("WebRTC video binding invalid: quality profiles must share one logical stream_id smooth=%s hd=%s",
+                      smooth_stream->webrtc.signaling.stream_id,
+                      hd_stream->webrtc.signaling.stream_id);
+            return -1;
+        }
     }
 
     /* 派生出唯一启用标志，后续输出初始化无需理解质量档位。 */

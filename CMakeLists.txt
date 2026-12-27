@@ -24,6 +24,7 @@ include_directories(${PROJECT_SOURCE_DIR}/bussiness/audioFrameSource/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/audioEncoder/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/mppEncoder/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/mediaCore/inc)
+include_directories(${PROJECT_SOURCE_DIR}/bussiness/record/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/ipcam/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/ipcam/src)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/ipcamConfig/inc)
@@ -55,12 +56,18 @@ set(THIRDPARTY_RTMP_ROOT ${PROJECT_SOURCE_DIR}/thirdparty/rtmp)
 set(THIRDPARTY_RTMP_INC_DIR ${THIRDPARTY_RTMP_ROOT}/inc)
 set(THIRDPARTY_RTMP_LIB_DIR ${THIRDPARTY_RTMP_ROOT}/lib)
 set(THIRDPARTY_RTSP_DIR "${PROJECT_SOURCE_DIR}/thirdparty/rtspServer")
+set(THIRDPARTY_LOGGER_LIB_DIR ${PROJECT_SOURCE_DIR}/thirdparty/logger/lib)
 set(RTSP_SERVER_SOURCE_DIR "" CACHE PATH
     "Optional RTSP server source tree; empty uses the staged RTSP dependency")
 # 默认使用依赖目录中配套的头文件和库，联调时可显式指定源码目录。
 if(RTSP_SERVER_SOURCE_DIR)
     if(NOT EXISTS "${RTSP_SERVER_SOURCE_DIR}/CMakeLists.txt")
         message(FATAL_ERROR "Set RTSP_SERVER_SOURCE_DIR to the managed-lifecycle RTSP server source")
+    endif()
+    # 同一交叉工具链下使用网关已携带的 logger，允许独立构建显式覆盖。
+    if(CMAKE_CROSSCOMPILING AND NOT RTSP_LOGGER_LIBRARY AND NOT RTSP_USE_LOGGER_SOURCE)
+        set(RTSP_LOGGER_LIBRARY "${THIRDPARTY_LOGGER_LIB_DIR}/liblogger.so" CACHE FILEPATH
+            "Logger library for the source-built RTSP target" FORCE)
     endif()
     add_subdirectory("${RTSP_SERVER_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/rtsp-server" EXCLUDE_FROM_ALL)
 else()
@@ -70,7 +77,6 @@ else()
         INTERFACE_INCLUDE_DIRECTORIES "${THIRDPARTY_RTSP_DIR}/inc"
     )
 endif()
-set(THIRDPARTY_LOGGER_LIB_DIR ${PROJECT_SOURCE_DIR}/thirdparty/logger/lib)
 set(THIRDPARTY_EXOSIP_ROOT ${PROJECT_SOURCE_DIR}/thirdparty/exosip)
 set(THIRDPARTY_EXOSIP_INC_DIR ${THIRDPARTY_EXOSIP_ROOT}/inc)
 set(THIRDPARTY_EXOSIP_LIB_DIR ${THIRDPARTY_EXOSIP_ROOT}/lib)
@@ -119,6 +125,7 @@ file(GLOB_RECURSE AUDIO_ENCODER_CPP_SRC ${PROJECT_SOURCE_DIR}/bussiness/audioEnc
 set(AUDIO_ENCODER_SRC ${AUDIO_ENCODER_C_SRC} ${AUDIO_ENCODER_CPP_SRC})
 file(GLOB MPP_ENCODER_SRC ${PROJECT_SOURCE_DIR}/bussiness/mppEncoder/src/*.c)
 file(GLOB MEDIA_CORE_SRC ${PROJECT_SOURCE_DIR}/bussiness/mediaCore/src/*.c)
+set(MEDIA_HEVC_SRC ${PROJECT_SOURCE_DIR}/bussiness/mediaCore/src/mediaHevc.c)
 file(GLOB IPCAM_SRC ${PROJECT_SOURCE_DIR}/bussiness/ipcam/src/*.c)
 file(GLOB IPCAM_CONFIG_SRC ${PROJECT_SOURCE_DIR}/bussiness/ipcamConfig/src/*.c)
 file(GLOB IPCAM_DEBUG_SRC ${PROJECT_SOURCE_DIR}/bussiness/ipcam/src/debug/src/*.c)
@@ -372,6 +379,7 @@ if(BUILD_TARGET STREQUAL "mpp_test" OR BUILD_TARGET STREQUAL "all")
         ${PROJECT_SOURCE_DIR}/main/main_mpp_h264_test.cpp
         ${V4L2_CAPTURE_SRC}
         ${MPP_ENCODER_SRC}
+        ${MEDIA_HEVC_SRC}
     )
     target_link_libraries(mpp_test PRIVATE rockchip_mpp logger pthread m)
     set_target_properties(mpp_test PROPERTIES
@@ -380,6 +388,9 @@ if(BUILD_TARGET STREQUAL "mpp_test" OR BUILD_TARGET STREQUAL "all")
 endif()
 
 set(IPCAM_CORE_SRC
+    bussiness/record/src/record.c
+    bussiness/record/src/recordStorage.c
+    bussiness/record/src/fmp4Muxer.c
     ${V4L2_CAPTURE_SRC}
     ${AUDIO_CAPTURE_SRC}
     ${AUDIO_FRAME_SOURCE_SRC}

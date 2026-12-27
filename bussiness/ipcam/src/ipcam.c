@@ -7,6 +7,7 @@
 
 #include "ipcamInternal.h"
 #include "ipcamSetup.h"
+#include "record.h"
 #include "ipcamControl.h"
 #include "ipcamClock.h"
 #include "ipcamCapabilityAdapter.h"
@@ -186,9 +187,9 @@ static int ipcam_initialize(IpCam *ctx, const IpCamConfig *config)
         LOG_ERROR("init ipcam outputs");
         goto fail;
     }
-    if (init_ipcam_record_file(ctx) != 0)
+    if (init_ipcam_record(ctx) != 0)
     {
-        LOG_ERROR("init ipcam record file");
+        LOG_ERROR("init ipcam record");
         goto fail;
     }
 
@@ -455,6 +456,7 @@ int ipcam_run(IpCam *ctx)
      */
     if (start_run_audio_source(ctx, &res) != 0)
     {
+        LOG_ERROR("ipcam_run failed: start audio frame source");
         ret = -1;
         goto out;
     }
@@ -552,12 +554,9 @@ static void ipcam_cleanup(IpCam *ctx)
                   talkback_result);
     }
 
-    if (ctx->record_fp)
-    {
-        fflush(ctx->record_fp);
-        fclose(ctx->record_fp);
-        ctx->record_fp = NULL;
-    }
+    /* ipcam_run 已回收编码 worker，录像可以排空最后一段共享包。 */
+    record_destroy(ctx->record);
+    ctx->record = NULL;
     if (ctx->audio.encoder_manager)
     {
         audio_encoder_manager_destroy(ctx->audio.encoder_manager);

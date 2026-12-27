@@ -439,6 +439,71 @@ static void fill_default_stream(IpCamStreamConfig *dst,
 /**
  * @description: 归一化 ipcam 顶层配置和外部声明的码流配置。
  */
+/** @brief 校验启用的录像配置，并把码流和 AAC 组名解析成配置索引。 */
+static MediaResult resolve_record_config(IpCamConfig *cfg)
+{
+    IpCamRecordConfig *rec = &cfg->system.record;
+    int i;
+
+    rec->stream_index = -1;
+    rec->audio_group_index = -1;
+    if (!rec->enabled)
+        return MEDIA_OK;
+    if (!rec->directory || rec->directory[0] != '/' || !rec->stream || !rec->stream[0] ||
+        rec->segment_seconds < 1 || rec->segment_seconds > 3600 ||
+        rec->segment_max_bytes > INT64_MAX ||
+        rec->max_total_mb < 0 || rec->min_free_mb < 0 ||
+        rec->queue_max_bytes < 524288 || rec->queue_max_bytes > 67108864 ||
+        rec->retry_interval_ms < 1000 || rec->retry_interval_ms > 60000)
+    {
+        LOG_ERROR("ipcam config invalid: record directory, stream or numeric limits");
+        return MEDIA_ERR_INVALID_CONFIG;
+    }
+    if (rec->mount_point && rec->mount_point[0])
+    {
+        size_t length = strlen(rec->mount_point);
+        if (rec->mount_point[0] != '/' || rec->mount_point[length - 1] == '/' ||
+            strncmp(rec->directory, rec->mount_point, length) != 0 ||
+            rec->directory[length] != '/')
+        {
+            LOG_ERROR("ipcam config invalid: record.directory must be under record.mount_point");
+            return MEDIA_ERR_INVALID_CONFIG;
+        }
+    }
+    if (rec->stream[strspn(rec->stream, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")])
+        return MEDIA_ERR_INVALID_CONFIG;
+    for (i = 0; i < cfg->video.stream_count; ++i)
+    {
+        if (cfg->video.streams[i].enabled && cfg->video.streams[i].name &&
+            strcmp(rec->stream, cfg->video.streams[i].name) == 0)
+            rec->stream_index = i;
+    }
+    if (rec->stream_index < 0)
+    {
+        LOG_ERROR("ipcam config invalid: record.stream is not an enabled stream");
+        return MEDIA_ERR_INVALID_CONFIG;
+    }
+    if (!rec->audio_encoder_group || !rec->audio_encoder_group[0])
+        return MEDIA_OK;
+    if (cfg->audio.source.enabled)
+    {
+        for (i = 0; i < cfg->audio.source.encoder_group_count; ++i)
+        {
+            const IpCamAudioEncoderGroupConfig *group = &cfg->audio.source.encoder_groups[i];
+            if (strcmp(rec->audio_encoder_group, group->name) == 0 &&
+                group->encoder.codec == MEDIA_CODEC_AAC && group->encoder.sample_rate == 48000 &&
+                group->encoder.channels == 1 &&
+                group->encoder.aac.object_type == AUDIO_ENCODER_AAC_OBJECT_TYPE_LC)
+            {
+                rec->audio_group_index = i;
+                return MEDIA_OK;
+            }
+        }
+    }
+    LOG_ERROR("ipcam config invalid: record audio requires enabled 48 kHz mono AAC-LC");
+    return MEDIA_ERR_INVALID_CONFIG;
+}
+
 static int validate_raw_capture_source_config(const CaptureSourceConfig *cfg, int source_idx)
 {
     if (!cfg || !cfg->enabled)
@@ -579,6 +644,43 @@ static int validate_webrtc_shared_config(const MediaOutputWebRtcSharedConfig *cf
     return 0;
 }
 
+/**
+ * @brief 校验 RK3568 NV12 输出可用的 HEVC Main 档位。
+ * @details 表项来自 HEVC Annex A，使用 SPS general_level_idc、最大图像亮度样本数
+ * 和每秒亮度样本数。先限制单帧大小，再计算每秒负载，避免非法配置溢出。
+ * @param cfg 已通过尺寸和帧率正值检查的流配置。
+ * @return 支持为 0，不支持为 -1；调用方记录流下标及配置值。
+ */
+static int validate_hevc_level(const IpCamStreamConfig *cfg)
+{
+    static const struct {
+        int level_idc;
+        uint32_t max_samples_per_frame;
+        uint32_t max_samples_per_second;
+    } levels[] = {
+        {30, 36864, 552960}, {60, 122880, 3686400}, {63, 245760, 7372800},
+        {90, 552960, 16588800}, {93, 983040, 33177600},
+        {120, 2228224, 66846720}, {123, 2228224, 133693440}
+    };
+    if (cfg->h265_profile != 1)
+        return -1;
+    uint64_t samples = (uint64_t)cfg->width * cfg->height;
+    for (size_t i = 0; i < sizeof(levels) / sizeof(levels[0]); ++i)
+    {
+        if (cfg->h265_level == levels[i].level_idc)
+            return samples <= levels[i].max_samples_per_frame &&
+                   samples * cfg->fps <= levels[i].max_samples_per_second ? 0 : -1;
+    }
+    return -1;
+}
+
+/**
+ * @brief 校验启用码流的编码、输入路由和对外发布参数。
+ * @param cfg 单路原始配置。
+ * @param stream_idx 用于定位配置错误的码流下标。
+ * @param capture_source_count 已定义的输入源总数。
+ * @return 有效或未启用时为 0，配置非法时为 MEDIA_ERR_INVALID_CONFIG。
+ */
 static int validate_raw_stream_config(const IpCamStreamConfig *cfg,
                                       int stream_idx,
                                       int capture_source_count)
@@ -591,11 +693,29 @@ static int validate_raw_stream_config(const IpCamStreamConfig *cfg,
         require_even_positive_int("streams[].height", cfg->height) != 0 ||
         require_positive_int("streams[].fps", cfg->fps) != 0 ||
         require_positive_int("streams[].bitrate", cfg->bitrate) != 0 ||
-        require_positive_int("streams[].gop", cfg->gop) != 0 ||
-        require_positive_int("streams[].h264_profile", cfg->h264_profile) != 0 ||
-        require_positive_int("streams[].h264_level", cfg->h264_level) != 0)
+        require_positive_int("streams[].gop", cfg->gop) != 0)
     {
         LOG_ERROR("ipcam config invalid: stream=%d", stream_idx);
+        return MEDIA_ERR_INVALID_CONFIG;
+    }
+    if (cfg->codec == MEDIA_CODEC_H265)
+    {
+        if (validate_hevc_level(cfg) != 0)
+        {
+            LOG_ERROR("ipcam config invalid: stream=%d HEVC profile=%d level=%d size=%dx%d fps=%d",
+                      stream_idx, cfg->h265_profile, cfg->h265_level, cfg->width, cfg->height, cfg->fps);
+            return MEDIA_ERR_INVALID_CONFIG;
+        }
+    }
+    else if (cfg->codec == MEDIA_CODEC_H264 || cfg->codec == MEDIA_CODEC_NONE)
+    {
+        if (require_positive_int("streams[].h264_profile", cfg->h264_profile) != 0 ||
+            require_positive_int("streams[].h264_level", cfg->h264_level) != 0)
+            return MEDIA_ERR_INVALID_CONFIG;
+    }
+    else
+    {
+        LOG_ERROR("ipcam config invalid: stream=%d codec=%d", stream_idx, cfg->codec);
         return MEDIA_ERR_INVALID_CONFIG;
     }
     if (cfg->source_index < 0 || cfg->source_index >= capture_source_count)
@@ -718,8 +838,6 @@ MediaResult ipcam_prepare_config(IpCamConfig *dst, const IpCamConfig *src)
         return config_error_int("runtime.capture_retry_ms", dst->system.runtime.capture_retry_ms, "must be > 0");
     if (dst->system.runtime.max_consecutive_failures <= 0)
         return config_error_int("runtime.max_consecutive_failures", dst->system.runtime.max_consecutive_failures, "must be > 0");
-    if (dst->system.record.file_path && dst->system.record.file_path[0] != '\0' && dst->system.record.flush_interval_frames <= 0)
-        return config_error_int("record.flush_interval_frames", dst->system.record.flush_interval_frames, "must be > 0 when record is enabled");
     if (dst->system.bench.enabled)
     {
         if (dst->system.bench.sample_every <= 0)
@@ -1012,8 +1130,6 @@ MediaResult ipcam_prepare_config(IpCamConfig *dst, const IpCamConfig *src)
         dst->system.runtime.capture_retry_ms = DEFAULT_CAPTURE_RETRY_MS;
     if (dst->system.runtime.max_consecutive_failures <= 0)
         dst->system.runtime.max_consecutive_failures = DEFAULT_MAX_CONSECUTIVE_FAILURES;
-    if (dst->system.record.flush_interval_frames <= 0)
-        dst->system.record.flush_interval_frames = DEFAULT_RECORD_FLUSH_INTERVAL_FRAMES;
     dst->system.bench.enabled = dst->system.bench.enabled ? 1 : 0;
     if (dst->system.bench.sample_every <= 0)
         dst->system.bench.sample_every = DEFAULT_BENCH_SAMPLE_EVERY;
@@ -1106,5 +1222,5 @@ MediaResult ipcam_prepare_config(IpCamConfig *dst, const IpCamConfig *src)
             dst->input.capture_sources[source_idx].enabled = 1;
         }
     }
-    return MEDIA_OK;
+    return resolve_record_config(dst);
 }

@@ -1,4 +1,5 @@
 #include "../inc/gb28181Device.h"
+#include "mediaHevc.h"
 
 #include "logger.h"
 #include "mediaPacket.h"
@@ -47,6 +48,7 @@
 #define GB28181_PS_STREAM_ID_VIDEO 0xE0
 #define GB28181_PS_STREAM_ID_AUDIO 0xC0
 #define GB28181_PS_STREAM_TYPE_H264 0x1B
+#define GB28181_PS_STREAM_TYPE_H265 0x24
 #define GB28181_PS_STREAM_TYPE_G711A 0x90
 #define GB28181_PS_STREAM_TYPE_G711U 0x91
 #define GB28181_PS_BUFFER_INIT_SIZE (2 * 1024 * 1024)
@@ -447,8 +449,18 @@ static int h264_start_code_len(const uint8_t *data, size_t len)
     return 0;
 }
 
-/* 解析 Annex-B 一帧，输出 NALU 列表。 */
-static int parse_annexb_nalus(const uint8_t *annexb_data, size_t annexb_len, Gb28181NaluUnit *nalus, size_t max_nalus, size_t *nalu_count)
+/**
+ * @brief 将 Annex-B 访问单元解析成供 PES 封装使用的 NAL 视图。
+ * @param annexb_data 借用的输入缓冲。
+ * @param annexb_len 输入字节数。
+ * @param codec 决定 NAL 头格式的视频编码。
+ * @param[out] nalus 调用方提供的视图数组。
+ * @param max_nalus 数组容量。
+ * @param[out] nalu_count 解析出的视图个数。
+ * @return 解析成功为 0，无有效 NAL、超限或格式失败为 -1。
+ */
+static int parse_annexb_nalus(const uint8_t *annexb_data, size_t annexb_len, MediaCodecType codec,
+                              Gb28181NaluUnit *nalus, size_t max_nalus, size_t *nalu_count)
 {
     size_t pos = 0;
     size_t count = 0;
@@ -458,6 +470,21 @@ static int parse_annexb_nalus(const uint8_t *annexb_data, size_t annexb_len, Gb2
         return -1;
     }
     *nalu_count = 0;
+    if (codec == MEDIA_CODEC_H265)
+    {
+        int result;
+        MediaHevcNal nal;
+        while ((result = media_hevc_next_nal(annexb_data, annexb_len, &pos, &nal)) > 0)
+        {
+            if (count == max_nalus) {
+                LOG_ERROR("GB28181 HEVC access unit exceeds NAL limit limit=%zu bytes=%zu", max_nalus, annexb_len);
+                return -1;
+            }
+            nalus[count++] = (Gb28181NaluUnit){(size_t)(nal.data - annexb_data), nal.size, (uint8_t)nal.type};
+        }
+        *nalu_count = count;
+        return result == 0 && count > 0 ? 0 : -1;
+    }
     while (pos + 3 < annexb_len)
     {
         int code_len = h264_start_code_len(annexb_data + pos, annexb_len - pos);
@@ -531,20 +558,47 @@ static int ps_write_system_header(Gb28181Buffer *buffer)
     return gb_buffer_append(buffer, system_header, sizeof(system_header));
 }
 
-/* 写入 PS program stream map，声明 H264 视频和 G711 音频 stream。 */
-static int ps_write_program_stream_map(Gb28181Buffer *buffer, uint8_t audio_stream_type)
+/**
+ * @brief 按实际会话轨道写入节目流映射，包含 MPEG-2 CRC-32。
+ * @param buffer 接收 PSM 的 PS 缓冲。
+ * @param video 视频轨道编码。
+ * @param audio 音频轨道编码，为 NONE 时省略音频条目。
+ * @return 写入成功为 0，PS 缓冲扩容或追加失败为 -1。
+ */
+static int ps_write_program_stream_map(Gb28181Buffer *buffer, MediaCodecType video, MediaCodecType audio)
 {
-    const uint8_t psm[] = {
+    uint8_t psm[] = {
         0x00, 0x00, 0x01, 0xBC,
         0x00, 0x12,
         0xE0, 0xFF,
         0x00, 0x00,
         0x00, 0x08,
-        GB28181_PS_STREAM_TYPE_H264, GB28181_PS_STREAM_ID_VIDEO, 0x00, 0x00,
-        audio_stream_type, GB28181_PS_STREAM_ID_AUDIO, 0x00, 0x00,
-        0x45, 0xBD, 0xDC, 0xF4
+        0, GB28181_PS_STREAM_ID_VIDEO, 0x00, 0x00,
+        0, GB28181_PS_STREAM_ID_AUDIO, 0x00, 0x00,
+        0, 0, 0, 0
     };
-    return gb_buffer_append(buffer, psm, sizeof(psm));
+    size_t size = sizeof(psm);
+    psm[12] = video == MEDIA_CODEC_H265 ? GB28181_PS_STREAM_TYPE_H265 : GB28181_PS_STREAM_TYPE_H264;
+    if (audio == MEDIA_CODEC_NONE)
+    {
+        /* 纯视频场景将 CRC 放在视频条目之后，同时更新两个长度字段。 */
+        size -= 4;
+        psm[5] -= 4;
+        psm[11] -= 4;
+    }
+    else
+        psm[16] = audio == MEDIA_CODEC_G711U ? GB28181_PS_STREAM_TYPE_G711U : GB28181_PS_STREAM_TYPE_G711A;
+
+    uint32_t crc = UINT32_MAX;
+    for (size_t i = 0; i < size - 4; ++i)
+    {
+        crc ^= (uint32_t)psm[i] << 24;
+        for (unsigned bit = 0; bit < 8; ++bit)
+            crc = (crc << 1) ^ ((crc & 0x80000000U) ? 0x04c11db7U : 0);
+    }
+    for (unsigned i = 0; i < 4; ++i)
+        psm[size - 4 + i] = (uint8_t)(crc >> (24 - i * 8));
+    return gb_buffer_append(buffer, psm, size);
 }
 
 /* 写入 PTS 字段（5 字节格式）。 */
@@ -558,48 +612,51 @@ static void ps_write_pts_field(uint8_t *dst, uint8_t prefix, uint64_t pts)
     dst[4] = (uint8_t)(((value & 0x7F) << 1) | 0x01);
 }
 
-/* 写入视频 PES 包头与 payload。 */
+/**
+ * @brief 将完整视频 NAL 封装为一个或多个 PES。
+ * @param buffer 接收 PES 的 PS 缓冲。
+ * @param payload 不带 Annex-B 起始码的 NAL。
+ * @param payload_len NAL 字节数。
+ * @param pts_90k 90 kHz 时间戳，仅写入本 NAL 的首段。
+ * @return 成功为 0，输入或缓冲写入失败为 -1。
+ */
 static int ps_write_video_pes(Gb28181Buffer *buffer, const uint8_t *payload, size_t payload_len, uint64_t pts_90k)
 {
     uint8_t header[14];
     static const uint8_t annexb_start_code[4] = {0x00, 0x00, 0x00, 0x01};
-    size_t pes_packet_length = payload_len + sizeof(annexb_start_code) + 8;
     if (!buffer || !payload || payload_len == 0)
     {
         LOG_ERROR("[GB28181][ERROR] ps_write_video_pes invalid args payload_len=%zu\n", payload_len);
         return -1;
     }
-    if (pes_packet_length > 0xFFFF)
-        pes_packet_length = 0;
     memset(header, 0, sizeof(header));
     header[0] = 0x00;
     header[1] = 0x00;
     header[2] = 0x01;
     header[3] = GB28181_PS_STREAM_ID_VIDEO;
-    header[4] = (uint8_t)((pes_packet_length >> 8) & 0xFF);
-    header[5] = (uint8_t)(pes_packet_length & 0xFF);
     header[6] = 0x80;
     header[7] = 0x80;
     header[8] = 0x05;
     ps_write_pts_field(header + 9, 0x02, pts_90k);
-    if (gb_buffer_append(buffer, header, sizeof(header)) != 0)
+    /* PS 的 PES 长度只有 16 位。大 NAL 分成多个 PES，首段携带起始码和 PTS。 */
+    for (size_t offset = 0; offset < payload_len;)
     {
-        LOG_ERROR("[GB28181][ERROR] ps_write_video_pes append header failed\n");
-        return -1;
-    }
-    /*
-     * 为提升下游 PS 解复用兼容性，这里输出 H264 字节流格式：
-     * 每个 NAL 前补 00 00 00 01 起始码，再写 NAL payload。
-     */
-    if (gb_buffer_append(buffer, annexb_start_code, sizeof(annexb_start_code)) != 0)
-    {
-        LOG_ERROR("[GB28181][ERROR] ps_write_video_pes append startcode failed\n");
-        return -1;
-    }
-    if (gb_buffer_append(buffer, payload, payload_len) != 0)
-    {
-        LOG_ERROR("[GB28181][ERROR] ps_write_video_pes append payload failed len=%zu\n", payload_len);
-        return -1;
+        size_t prefix = offset == 0 ? sizeof(annexb_start_code) : 0;
+        size_t header_size = offset == 0 ? sizeof(header) : 9;
+        size_t overhead = header_size - 6 + prefix;
+        size_t count = payload_len - offset;
+        if (count > UINT16_MAX - overhead)
+            count = UINT16_MAX - overhead;
+        size_t length = count + overhead;
+        header[4] = (uint8_t)(length >> 8);
+        header[5] = (uint8_t)length;
+        header[7] = offset == 0 ? 0x80 : 0;
+        header[8] = offset == 0 ? 5 : 0;
+        if (gb_buffer_append(buffer, header, header_size) != 0 ||
+            (prefix && gb_buffer_append(buffer, annexb_start_code, prefix) != 0) ||
+            gb_buffer_append(buffer, payload + offset, count) != 0)
+            return -1;
+        offset += count;
     }
     return 0;
 }
@@ -640,11 +697,20 @@ static int ps_write_audio_pes(Gb28181Buffer *buffer, const uint8_t *payload, siz
     return 0;
 }
 
-/* 将一帧 G711 音频封装为一帧 PS，RTP 层仍按 PS/90000 发送。 */
-static int build_ps_audio_frame(const uint8_t *g711_data, size_t g711_len, int codec, uint64_t pts_us, Gb28181Buffer *ps_buffer)
+/**
+ * @brief 将 G.711 音频封装成 PS，复用视频包的节目流映射。
+ * @param g711_data 借用的 G.711 负载。
+ * @param g711_len 音频字节数。
+ * @param audio G.711 编码类型。
+ * @param video 同一会话的视频编码。
+ * @param pts_us 微秒时间戳。
+ * @param ps_buffer 接收完整 PS 的缓冲。
+ * @return 成功为 0，封装失败为 -1。
+ */
+static int build_ps_audio_frame(const uint8_t *g711_data, size_t g711_len, MediaCodecType audio,
+                                MediaCodecType video, uint64_t pts_us, Gb28181Buffer *ps_buffer)
 {
     uint64_t pts_90k = pts_us * 90ULL / 1000ULL;
-    uint8_t audio_stream_type = (codec == MEDIA_CODEC_G711U) ? GB28181_PS_STREAM_TYPE_G711U : GB28181_PS_STREAM_TYPE_G711A;
     if (!g711_data || g711_len == 0 || !ps_buffer)
     {
         LOG_ERROR("[GB28181][ERROR] build_ps_audio_frame invalid args len=%zu\n", g711_len);
@@ -660,7 +726,7 @@ static int build_ps_audio_frame(const uint8_t *g711_data, size_t g711_len, int c
      * 音频包也带 PSM，确保平台在只先收到音频 PS 时也能识别 G711 类型。
      * 视频关键帧仍会周期性带 PSM，二者互不依赖。
      */
-    if (ps_write_program_stream_map(ps_buffer, audio_stream_type) != 0)
+    if (ps_write_program_stream_map(ps_buffer, video, audio) != 0)
     {
         LOG_ERROR("[GB28181][ERROR] build_ps_audio_frame write program stream map failed\n");
         return -1;
@@ -673,11 +739,20 @@ static int build_ps_audio_frame(const uint8_t *g711_data, size_t g711_len, int c
     return 0;
 }
 
-/*
- * 将一帧 Annex-B H264 封装为 PS。
- * 关键帧时会附带 system header + PSM，提升下游识别成功率。
+/**
+ * @brief 将 Annex-B 视频封为 PS，关键帧携带系统头、PSM 和码流参数集。
+ * @param annexb_data 借用的访问单元。
+ * @param annexb_len 输入字节数。
+ * @param is_key_frame 非零时写系统头和 PSM。
+ * @param video 当前视频编码。
+ * @param audio 会话中的音频编码，可为 NONE。
+ * @param pts_us 微秒时间戳。
+ * @param ps_buffer 接收完整 PS 的缓冲。
+ * @return 成功为 0，解析或封装失败为 -1。
  */
-static int build_ps_frame(const uint8_t *annexb_data, size_t annexb_len, int is_key_frame, uint64_t pts_us, Gb28181Buffer *ps_buffer)
+static int build_ps_frame(const uint8_t *annexb_data, size_t annexb_len, int is_key_frame,
+                          MediaCodecType video, MediaCodecType audio, uint64_t pts_us,
+                          Gb28181Buffer *ps_buffer)
 {
     Gb28181NaluUnit nalus[64];
     size_t nalu_count = 0;
@@ -694,12 +769,13 @@ static int build_ps_frame(const uint8_t *annexb_data, size_t annexb_len, int is_
      * 关键帧前附带 system header + PSM，便于 WVP/下游更快识别流类型。
      * 每个 NALU 独立作为一个 PES，逻辑简单，也能规避大帧导致的 PES 长度上限问题。
      */
-    if (parse_annexb_nalus(annexb_data, annexb_len, nalus, 64, &nalu_count) != 0)
+    if (parse_annexb_nalus(annexb_data, annexb_len, video, nalus, 64, &nalu_count) != 0)
     {
         LOG_ERROR("[GB28181][ERROR] build_ps_frame parse_annexb_nalus failed len=%zu\n", annexb_len);
         return -1;
     }
-    log_h264_nalu_summary(nalus, nalu_count, is_key_frame, pts_us, pts_90k);
+    if (video == MEDIA_CODEC_H264)
+        log_h264_nalu_summary(nalus, nalu_count, is_key_frame, pts_us, pts_90k);
     if (ps_write_pack_header(ps_buffer, pts_90k) != 0)
     {
         LOG_ERROR("[GB28181][ERROR] build_ps_frame write pack header failed\n");
@@ -712,7 +788,7 @@ static int build_ps_frame(const uint8_t *annexb_data, size_t annexb_len, int is_
             LOG_ERROR("[GB28181][ERROR] build_ps_frame write system header failed\n");
             return -1;
         }
-        if (ps_write_program_stream_map(ps_buffer, GB28181_PS_STREAM_TYPE_G711A) != 0)
+        if (ps_write_program_stream_map(ps_buffer, video, audio) != 0)
         {
             LOG_ERROR("[GB28181][ERROR] build_ps_frame write program stream map failed\n");
             return -1;
@@ -722,7 +798,7 @@ static int build_ps_frame(const uint8_t *annexb_data, size_t annexb_len, int is_
     {
         const uint8_t *payload = annexb_data + nalus[i].offset;
         size_t payload_len = nalus[i].length;
-        if (nalus[i].type == 9)
+        if (nalus[i].type == (video == MEDIA_CODEC_H265 ? MEDIA_HEVC_AUD : 9))
             continue;
         if (ps_write_video_pes(ps_buffer, payload, payload_len, pts_90k) != 0)
         {
@@ -1180,7 +1256,8 @@ static void *media_thread_main(void *arg)
                 continue;
             if (!h264_data || h264_len == 0)
                 continue;
-            if (build_ps_frame(h264_data, h264_len, is_key_frame, dqbuf_ts_us, &ps_buffer) != 0)
+            if (build_ps_frame(h264_data, h264_len, is_key_frame, ctx->config.video_codec,
+                               ctx->config.audio_codec, dqbuf_ts_us, &ps_buffer) != 0)
                 continue;
             /* PTS 主要给解复用/解码链路用；RTP timestamp 主要给网络抖动缓冲和同步排序用。 */
             rtp_timestamp = (uint32_t)((dqbuf_ts_us * 90ULL / 1000ULL) & 0xFFFFFFFFU);
@@ -1436,6 +1513,13 @@ int gb28181_device_init(Gb28181DeviceCtx *ctx, const Gb28181DeviceConfig *config
     }
     memset(ctx, 0, sizeof(*ctx));
     fill_default_config(&ctx->config, config);
+    /* 原有内置编码路径仍由本模块配置 H.264。外部输入继承实际编码类型。 */
+    if (!ctx->config.external_media_input || ctx->config.video_codec == MEDIA_CODEC_NONE)
+        ctx->config.video_codec = MEDIA_CODEC_H264;
+    if (ctx->config.video_codec != MEDIA_CODEC_H264 && ctx->config.video_codec != MEDIA_CODEC_H265) {
+        LOG_ERROR("GB28181 unsupported video codec=%d", ctx->config.video_codec);
+        return -1;
+    }
     /*
      * external_media_input=1: 由外部模块提供 H264（例如 ipcam 的共享编码输出）；
      * external_media_input=0: 本模块自管 V4L2 + MPP。
@@ -1566,13 +1650,19 @@ int gb28181_device_run(Gb28181DeviceCtx *ctx)
     return 0;
 }
 
-/*
- * 外部输入 H264 帧发送接口（external mode 核心）。
- * 会在函数内快照当前会话，避免长时间持锁执行网络发送。
+/**
+ * @brief 向已建立的点播会话提交外部编码的完整视频访问单元。
+ * @param ctx 持有会话及编码配置的设备。
+ * @param data 借用的 Annex-B 缓冲。
+ * @param size 访问单元字节数。
+ * @param is_key_frame 非零表示关键帧。
+ * @param pts_us 微秒时间戳。
+ * @return 已发送或弃帧时为 0；入参、内存或传输错误为 -1。
+ * @details 在锁内取得会话快照，在锁外封装和发送。格式错误由封装层记录后丢弃该帧。
  */
-int gb28181_device_send_h264(Gb28181DeviceCtx *ctx,
-                             const uint8_t *h264_data,
-                             size_t h264_len,
+int gb28181_device_send_video(Gb28181DeviceCtx *ctx,
+                             const uint8_t *data,
+                             size_t size,
                              int is_key_frame,
                              uint64_t pts_us)
 {
@@ -1580,9 +1670,9 @@ int gb28181_device_send_h264(Gb28181DeviceCtx *ctx,
     Gb28181Buffer ps_buffer;
     uint32_t rtp_timestamp = 0;
 
-    if (!ctx || !h264_data || h264_len == 0)
+    if (!ctx || !data || size == 0)
     {
-        LOG_ERROR("[GB28181][ERROR] gb28181_device_send_h264 invalid args len=%zu\n", h264_len);
+        LOG_ERROR("[GB28181][ERROR] gb28181_device_send_video invalid args len=%zu\n", size);
         return -1;
     }
 
@@ -1601,21 +1691,16 @@ int gb28181_device_send_h264(Gb28181DeviceCtx *ctx,
         pthread_mutex_unlock(&ctx->session_lock);
         return 0;
     }
-    if (ctx->pending_force_idr && is_key_frame)
-    {
-        ctx->pending_force_idr = 0;
-        ctx->external_idr_requested = 0;
-        printf("[GB28181] pending IDR request satisfied by upstream keyframe\n");
-    }
     session_snapshot = ctx->media_session;
     pthread_mutex_unlock(&ctx->session_lock);
 
     if (gb_buffer_init(&ps_buffer, GB28181_PS_BUFFER_INIT_SIZE) != 0)
     {
-        LOG_ERROR("gb28181_device_send_h264 ps buffer init failed");
+        LOG_ERROR("gb28181_device_send_video ps buffer init failed");
         return -1;
     }
-    if (build_ps_frame(h264_data, h264_len, is_key_frame, pts_us, &ps_buffer) != 0)
+    if (build_ps_frame(data, size, is_key_frame, ctx->config.video_codec, ctx->config.audio_codec,
+                       pts_us, &ps_buffer) != 0)
     {
         gb_buffer_deinit(&ps_buffer);
         return 0;
@@ -1624,6 +1709,7 @@ int gb28181_device_send_h264(Gb28181DeviceCtx *ctx,
     rtp_timestamp = (uint32_t)((pts_us * 90ULL / 1000ULL) & 0xFFFFFFFFU);
     if (send_ps_over_rtp(&session_snapshot, ps_buffer.data, ps_buffer.size, rtp_timestamp) != 0)
     {
+        size_t ps_size = ps_buffer.size;
         gb_buffer_deinit(&ps_buffer);
         /* 发送失败时主动关闭当前会话，促使上层重新拉起点播。 */
         pthread_mutex_lock(&ctx->session_lock);
@@ -1633,9 +1719,9 @@ int gb28181_device_send_h264(Gb28181DeviceCtx *ctx,
             reset_media_session(&ctx->media_session);
         }
         pthread_mutex_unlock(&ctx->session_lock);
-        LOG_ERROR("gb28181_device_send_h264 send_ps_over_rtp failed cid=%d size=%zu",
+        LOG_ERROR("gb28181_device_send_video send_ps_over_rtp failed cid=%d size=%zu",
                   session_snapshot.cid,
-                  ps_buffer.size);
+                  ps_size);
         return -1;
     }
     gb_buffer_deinit(&ps_buffer);
@@ -1643,6 +1729,13 @@ int gb28181_device_send_h264(Gb28181DeviceCtx *ctx,
     pthread_mutex_lock(&ctx->session_lock);
     if (ctx->media_session.active && ctx->media_session.established && ctx->media_session.cid == session_snapshot.cid)
     {
+        /* 仅在同一会话成功发送完整关键帧后开放后续帧。 */
+        if (is_key_frame && ctx->pending_force_idr)
+        {
+            ctx->pending_force_idr = 0;
+            ctx->external_idr_requested = 0;
+            printf("[GB28181] pending IDR request satisfied by upstream keyframe\n");
+        }
         ctx->media_session.rtp_sequence = session_snapshot.rtp_sequence;
         ctx->media_session.last_rtp_timestamp = session_snapshot.last_rtp_timestamp;
     }
@@ -1650,10 +1743,27 @@ int gb28181_device_send_h264(Gb28181DeviceCtx *ctx,
     return 0;
 }
 
-/*
- * 外部输入 G711 音频发送接口。
- * 发送策略和 H264 一致：先快照会话，再在锁外完成 PS 封装与 UDP 发送。
+/**
+ * @brief 通过旧接口向 H.264 会话提交视频。
+ * @param ctx 已初始化的国标设备。
+ * @param data 借用的 Annex-B 访问单元。
+ * @param size 访问单元字节数。
+ * @param is_key_frame 非零表示关键帧。
+ * @param pts_us 微秒时间戳。
+ * @return 成功或正常跳过为 0，编码不匹配或提交失败为 -1。
  */
+int gb28181_device_send_h264(Gb28181DeviceCtx *ctx, const uint8_t *data, size_t size,
+                             int is_key_frame, uint64_t pts_us)
+{
+    if (!ctx || ctx->config.video_codec != MEDIA_CODEC_H264) {
+        LOG_ERROR("GB28181 H.264 send requires an H.264 device codec=%d",
+                  ctx ? ctx->config.video_codec : MEDIA_CODEC_NONE);
+        return -1;
+    }
+    return gb28181_device_send_video(ctx, data, size, is_key_frame, pts_us);
+}
+
+/** 发送外部 G.711：先快照媒体会话，再在锁外完成 PS 封装和 RTP 发送。 */
 int gb28181_device_send_g711(Gb28181DeviceCtx *ctx,
                              const uint8_t *g711_data,
                              size_t g711_len,
@@ -1689,7 +1799,8 @@ int gb28181_device_send_g711(Gb28181DeviceCtx *ctx,
         LOG_ERROR("gb28181_device_send_g711 ps buffer init failed");
         return -1;
     }
-    if (build_ps_audio_frame(g711_data, g711_len, codec, pts_us, &ps_buffer) != 0)
+    if (build_ps_audio_frame(g711_data, g711_len, (MediaCodecType)codec, ctx->config.video_codec,
+                             pts_us, &ps_buffer) != 0)
     {
         gb_buffer_deinit(&ps_buffer);
         return 0;

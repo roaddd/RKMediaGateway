@@ -92,6 +92,8 @@ static void build_device_config(const MediaOutputGb28181Config *src, Gb28181Devi
     dst->channel_id = src->channel_id;
     dst->user_agent = src->user_agent;
     dst->external_media_input = 1;
+    dst->video_codec = src->video_codec;
+    dst->audio_codec = src->audio_codec;
 }
 
 /* SIP 线程入口：阻塞运行 gb28181_device_run() 直到 stop。 */
@@ -162,7 +164,7 @@ static int gb28181_output_connect(MediaOutput *output) {
 /*
  * 发送路径：
  * - 仅处理 H264 包；
- * - 将 Annex-B 数据转交 gb28181_device_send_h264()；
+ * - 将 Annex-B 数据转交 gb28181_device_send_video()；
  * - 实际的 PS 封装与 RTP 分包在 gb28181Device 内部完成。
  */
 static int gb28181_output_send_packet(MediaOutput *output, const MediaPacket *packet) {
@@ -175,14 +177,9 @@ static int gb28181_output_send_packet(MediaOutput *output, const MediaPacket *pa
         return -1;
     }
 
-    /* 非 H264/G711 直接忽略，保持通道宽容，不影响主循环。 */
-    if (packet->codec != MEDIA_CODEC_H264 &&
-        packet->codec != MEDIA_CODEC_G711A &&
-        packet->codec != MEDIA_CODEC_G711U) {
-        return 0;
-    }
-
     if (packet->frame_type == MEDIA_FRAME_TYPE_AUDIO) {
+        if (packet->codec != MEDIA_CODEC_G711A && packet->codec != MEDIA_CODEC_G711U)
+            return MEDIA_OK;
         if (gb28181_device_send_g711(&impl->device_ctx,
                                      packet->buffer->data,
                                      packet->buffer->size,
@@ -197,12 +194,14 @@ static int gb28181_output_send_packet(MediaOutput *output, const MediaPacket *pa
         return 0;
     }
 
-    if (gb28181_device_send_h264(&impl->device_ctx,
+    if (packet->frame_type != MEDIA_FRAME_TYPE_VIDEO || packet->codec != impl->device_ctx.config.video_codec)
+        return MEDIA_OK;
+    if (gb28181_device_send_video(&impl->device_ctx,
                                  packet->buffer->data,
                                  packet->buffer->size,
                                  packet->is_key_frame,
                                  packet->pts_us) != 0) {
-        LOG_ERROR("gb28181_output_send_packet failed: send_h264 size=%zu key=%d pts=%" PRIu64,
+        LOG_ERROR("gb28181_output_send_packet failed: send_video size=%zu key=%d pts=%" PRIu64,
                   packet->buffer->size,
                   packet->is_key_frame,
                   packet->pts_us);

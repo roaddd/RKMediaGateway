@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cctype>
+#include <cerrno>
 #include <fstream>
 #include <map>
 #include <string>
@@ -94,6 +95,16 @@ static int value_int(const char *key) {
         return 0;
     }
     return (int)parsed;
+}
+
+/** @brief 读取分片字节数；语法错误和溢出由配置校验统一拒绝。 */
+static uint64_t record_segment_max_bytes()
+{
+    const char *text = value_string("RECORD_SEGMENT_MAX_BYTES");
+    char *end = NULL;
+    errno = 0;
+    unsigned long long value = std::strtoull(text, &end, 10);
+    return *text >= '0' && *text <= '9' && *end == '\0' && errno != ERANGE ? value : UINT64_MAX;
 }
 
 static float value_float(const char *key) {
@@ -372,6 +383,9 @@ static void set_stream_defaults(const char *prefix,
     set_value_int((p + "BITRATE").c_str(), bitrate);
     set_value_int((p + "GOP").c_str(), 30);
     set_value_int((p + "RC_MODE").c_str(), MPP_ENC_RC_MODE_CBR);
+    set_value((p + "CODEC").c_str(), "h264");
+    set_value_int((p + "H265_PROFILE").c_str(), 1);
+    set_value_int((p + "H265_LEVEL").c_str(), 123);
     set_value_int((p + "H264_PROFILE").c_str(), 100);
     set_value_int((p + "H264_LEVEL").c_str(), is_main ? 42 : 40);
     set_value_int((p + "H264_CABAC_EN").c_str(), 1);
@@ -427,7 +441,7 @@ static void set_stream_defaults(const char *prefix,
     set_value_int((p + "RTSP_SERVER_PORT").c_str(), 8554);
     set_value_int((p + "RTSP_AUTH_ENABLE").c_str(), 0);
     set_value((p + "RTSP_USER").c_str(), "admin");
-    set_value((p + "RTSP_PASSWORD").c_str(), "123456");
+    set_value((p + "RTSP_PASSWORD").c_str(), "");
     set_value_int((p + "RTSP_QUEUE_CAPACITY").c_str(), 32);
     set_value((p + "RTSP_AUDIO_ENCODER_GROUP").c_str(), "");
 
@@ -442,21 +456,22 @@ static void set_stream_defaults(const char *prefix,
     set_value_int((p + "RTMP_VIDEO_FPS").c_str(), fps);
     set_value_int((p + "RTMP_VIDEO_BITRATE").c_str(), bitrate);
     set_value((p + "RTMP_VIDEO_CODEC_NAME").c_str(), "H264");
+    set_value_int((p + "RTMP_HEVC_LEGACY_FLV").c_str(), 0);
     set_value((p + "RTMP_ENCODER_NAME").c_str(), "RK-IPC");
     set_value((p + "RTMP_AUDIO_ENCODER_GROUP").c_str(), "");
 
     set_value((p + "GB28181_NAME").c_str(), is_main ? "gb28181-main" : "gb28181-sub");
-    set_value((p + "GB28181_SERVER_IP").c_str(), "192.168.1.1");
+    set_value((p + "GB28181_SERVER_IP").c_str(), "127.0.0.1");
     set_value_int((p + "GB28181_SERVER_PORT").c_str(), 5060);
     set_value((p + "GB28181_SERVER_DOMAIN").c_str(), "3402000000");
     set_value((p + "GB28181_SERVER_ID").c_str(), "34020000002000000001");
     set_value((p + "GB28181_DEVICE_ID").c_str(), "34020000001320000001");
     set_value((p + "GB28181_DEVICE_DOMAIN").c_str(), "3402000000");
-    set_value((p + "GB28181_DEVICE_PASSWORD").c_str(), "12345678");
+    set_value((p + "GB28181_DEVICE_PASSWORD").c_str(), "");
     set_value((p + "GB28181_BIND_IP").c_str(), "0.0.0.0");
     set_value_int((p + "GB28181_LOCAL_SIP_PORT").c_str(), 5060);
-    set_value((p + "GB28181_CONTACT_IP").c_str(), "192.168.1.100");
-    set_value((p + "GB28181_MEDIA_IP").c_str(), "192.168.1.100");
+    set_value((p + "GB28181_CONTACT_IP").c_str(), "127.0.0.1");
+    set_value((p + "GB28181_MEDIA_IP").c_str(), "127.0.0.1");
     set_value_int((p + "GB28181_MEDIA_PORT").c_str(), 30000);
     set_value_int((p + "GB28181_REGISTER_EXPIRES").c_str(), 3600);
     set_value_int((p + "GB28181_KEEPALIVE_INTERVAL").c_str(), 60);
@@ -550,6 +565,18 @@ static void load_defaults(void) {
     set_value_int("DEVICE_MAX_CONSECUTIVE_FAILURES", 30);
     set_value("DEVICE_RECORD_FILE_PATH", "");
     set_value_int("DEVICE_RECORD_FLUSH_INTERVAL_FRAMES", 30);
+    set_value_int("RECORD_ENABLE", 0);
+    set_value("RECORD_DIRECTORY", "/mnt/sdcard/record");
+    set_value("RECORD_MOUNT_POINT", "/mnt/sdcard");
+    set_value("RECORD_STREAM", "main");
+    set_value("RECORD_AUDIO_ENCODER_GROUP", "");
+    set_value_int("RECORD_SEGMENT_SECONDS", 60);
+    set_value_int("RECORD_SEGMENT_MAX_BYTES", 0);
+    set_value_int("RECORD_MAX_TOTAL_MB", 4096);
+    set_value_int("RECORD_MIN_FREE_MB", 128);
+    set_value_int("RECORD_RETRY_INTERVAL_MS", 5000);
+    set_value_int("RECORD_QUEUE_MAX_BYTES", 4194304);
+    set_value_int("RECORD_SYNC_FRAGMENTS", 0);
     set_value("DEVICE_CONFIG_FILE_PATH", "ipcam.toml");
     set_value_int("DEVICE_BENCH_ENABLE", 0);
     set_value_int("DEVICE_BENCH_SAMPLE_EVERY", 1);
@@ -649,7 +676,7 @@ static void load_defaults(void) {
     set_value_int("RTSP_SERVER_PORT", 8554);
     set_value_int("RTSP_AUTH_ENABLE", 0);
     set_value("RTSP_USER", "admin");
-    set_value("RTSP_PASSWORD", "123456");
+    set_value("RTSP_PASSWORD", "");
     set_value_int("RTSP_QUEUE_CAPACITY", 32);
 
     set_value("RTMP_NAME", "rtmp");
@@ -666,17 +693,17 @@ static void load_defaults(void) {
     set_value("RTMP_ENCODER_NAME", "RK-IPC");
 
     set_value("GB28181_NAME", "gb28181");
-    set_value("GB28181_SERVER_IP", "192.168.1.1");
+    set_value("GB28181_SERVER_IP", "127.0.0.1");
     set_value_int("GB28181_SERVER_PORT", 5060);
     set_value("GB28181_SERVER_DOMAIN", "3402000000");
     set_value("GB28181_SERVER_ID", "34020000002000000001");
     set_value("GB28181_DEVICE_ID", "34020000001320000001");
     set_value("GB28181_DEVICE_DOMAIN", "3402000000");
-    set_value("GB28181_DEVICE_PASSWORD", "12345678");
+    set_value("GB28181_DEVICE_PASSWORD", "");
     set_value("GB28181_BIND_IP", "0.0.0.0");
     set_value_int("GB28181_LOCAL_SIP_PORT", 5060);
-    set_value("GB28181_CONTACT_IP", "192.168.1.100");
-    set_value("GB28181_MEDIA_IP", "192.168.1.100");
+    set_value("GB28181_CONTACT_IP", "127.0.0.1");
+    set_value("GB28181_MEDIA_IP", "127.0.0.1");
     set_value_int("GB28181_MEDIA_PORT", 30000);
     set_value_int("GB28181_REGISTER_EXPIRES", 3600);
     set_value_int("GB28181_KEEPALIVE_INTERVAL", 60);
@@ -818,6 +845,12 @@ static void fill_isp_source(IspSourceConfig *isp) {
     isp->controls.dehaze_strength = value_int("ISP_DEHAZE_STRENGTH");
 }
 
+/**
+ * @brief 从默认值与 TOML 的合并结果填充单路视频配置。
+ * @param[out] stream 待填充的码流配置。
+ * @param prefix 该码流在内部配置表中的键前缀。
+ * @details 无法识别的编码保留为 INVALID，供配置校验按启用状态统一报错。
+ */
 static void fill_stream(IpCamStreamConfig *stream, const char *prefix) {
     std::string p(prefix);
     int stream_id_length = 0;
@@ -831,6 +864,15 @@ static void fill_stream(IpCamStreamConfig *stream, const char *prefix) {
     stream->bitrate = value_int((p + "BITRATE").c_str()); /* STREAM_MAIN_BITRATE */
     stream->gop = value_int((p + "GOP").c_str());
     stream->rc_mode = value_int((p + "RC_MODE").c_str());
+    const std::string codec = value_string((p + "CODEC").c_str());
+    if (codec == "h264")
+        stream->codec = MEDIA_CODEC_H264;
+    else if (codec == "h265")
+        stream->codec = MEDIA_CODEC_H265;
+    else
+        stream->codec = MEDIA_CODEC_INVALID;
+    stream->h265_profile = value_int((p + "H265_PROFILE").c_str());
+    stream->h265_level = value_int((p + "H265_LEVEL").c_str());
     stream->h264_profile = value_int((p + "H264_PROFILE").c_str());
     stream->h264_level = value_int((p + "H264_LEVEL").c_str());
     stream->h264_cabac_en = value_int((p + "H264_CABAC_EN").c_str());
@@ -903,6 +945,7 @@ static void fill_stream(IpCamStreamConfig *stream, const char *prefix) {
     stream->rtmp.video_fps = value_int((p + "RTMP_VIDEO_FPS").c_str());
     stream->rtmp.video_bitrate = value_int((p + "RTMP_VIDEO_BITRATE").c_str());
     stream->rtmp.video_codec_name = value_string((p + "RTMP_VIDEO_CODEC_NAME").c_str());
+    stream->rtmp.hevc_legacy_flv = value_int((p + "RTMP_HEVC_LEGACY_FLV").c_str());
     stream->rtmp.encoder_name = value_string((p + "RTMP_ENCODER_NAME").c_str());
     stream->rtmp_audio.encoder_group = value_string((p + "RTMP_AUDIO_ENCODER_GROUP").c_str());
 
@@ -990,8 +1033,19 @@ void def_value_get_ipcam_config(IpCamConfig *config) {
     config->system.runtime.stats_interval_sec = value_int("DEVICE_STATS_INTERVAL_SEC");
     config->system.runtime.capture_retry_ms = value_int("DEVICE_CAPTURE_RETRY_MS");
     config->system.runtime.max_consecutive_failures = value_int("DEVICE_MAX_CONSECUTIVE_FAILURES");
-    config->system.record.file_path = value_string("DEVICE_RECORD_FILE_PATH");
-    config->system.record.flush_interval_frames = value_int("DEVICE_RECORD_FLUSH_INTERVAL_FRAMES");
+    config->system.record.legacy_file_path = value_string("DEVICE_RECORD_FILE_PATH");
+    config->system.record.enabled = value_int("RECORD_ENABLE");
+    config->system.record.directory = value_string("RECORD_DIRECTORY");
+    config->system.record.mount_point = value_string("RECORD_MOUNT_POINT");
+    config->system.record.stream = value_string("RECORD_STREAM");
+    config->system.record.audio_encoder_group = value_string("RECORD_AUDIO_ENCODER_GROUP");
+    config->system.record.segment_seconds = value_int("RECORD_SEGMENT_SECONDS");
+    config->system.record.segment_max_bytes = record_segment_max_bytes();
+    config->system.record.max_total_mb = value_int("RECORD_MAX_TOTAL_MB");
+    config->system.record.min_free_mb = value_int("RECORD_MIN_FREE_MB");
+    config->system.record.retry_interval_ms = value_int("RECORD_RETRY_INTERVAL_MS");
+    config->system.record.queue_max_bytes = value_int("RECORD_QUEUE_MAX_BYTES");
+    config->system.record.sync_fragments = value_int("RECORD_SYNC_FRAGMENTS");
     config->system.runtime.config_file_path = value_string("DEVICE_CONFIG_FILE_PATH");
     config->system.bench.enabled = value_int("DEVICE_BENCH_ENABLE");
     config->system.bench.sample_every = value_int("DEVICE_BENCH_SAMPLE_EVERY");
