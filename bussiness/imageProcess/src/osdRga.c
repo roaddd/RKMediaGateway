@@ -6,6 +6,7 @@
 #define MODULE_TAG "image_osd_rga"
 #include "imageProcessInternal.h"
 
+#include <rga.h> /* RK_FORMAT_* 像素格式由 librga 公共头文件定义。 */
 #include <im2d.h>
 #include <stdlib.h>
 #include <string.h>
