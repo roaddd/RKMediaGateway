@@ -23,6 +23,7 @@ include_directories(${PROJECT_SOURCE_DIR}/bussiness/audioTalkback/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/audioFrameSource/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/audioEncoder/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/mppEncoder/inc)
+include_directories(${PROJECT_SOURCE_DIR}/bussiness/imageProcess/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/mediaCore/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/record/inc)
 include_directories(${PROJECT_SOURCE_DIR}/bussiness/ipcam/inc)
@@ -147,6 +148,7 @@ add_subdirectory(bussiness/videoFrameRate)
 
 option(ENABLE_RTMP "Build RTMP output support" ON)
 option(ENABLE_RKAIQ "Build RKAIQ/ISP lifecycle support" ON)
+option(ENABLE_RGA_OSD "Build RGA OSD when the target librga SDK is available" ON)
 set(RKAIQ_ISP_HW_VERSION "V21" CACHE STRING "RKAIQ ISP hardware version: V20 or V21")
 set(RTMP_ROOT "${THIRDPARTY_RTMP_ROOT}" CACHE PATH "Root path of librtmp installation")
 
@@ -388,6 +390,8 @@ if(BUILD_TARGET STREQUAL "mpp_test" OR BUILD_TARGET STREQUAL "all")
 endif()
 
 set(IPCAM_CORE_SRC
+    ${PROJECT_SOURCE_DIR}/bussiness/imageProcess/src/imageProcess.c
+    ${PROJECT_SOURCE_DIR}/bussiness/imageProcess/src/jpegEncoder.c
     bussiness/record/src/record.c
     bussiness/record/src/recordStorage.c
     bussiness/record/src/fmp4Muxer.c
@@ -419,6 +423,20 @@ if(BUILD_TARGET STREQUAL "rk_ipcam" OR
     add_library(ipcam_core STATIC
         ${IPCAM_CORE_SRC}
     )
+    if(ENABLE_RGA_OSD)
+        find_path(RKMEDIA_RGA_INCLUDE_DIR NAMES im2d.h PATH_SUFFIXES rga)
+        find_library(RKMEDIA_RGA_LIBRARY NAMES rga)
+        if(RKMEDIA_RGA_INCLUDE_DIR AND RKMEDIA_RGA_LIBRARY)
+            target_sources(ipcam_core PRIVATE
+                ${PROJECT_SOURCE_DIR}/bussiness/imageProcess/src/osdOverlay.c
+                ${PROJECT_SOURCE_DIR}/bussiness/imageProcess/src/osdRga.c)
+            target_compile_definitions(ipcam_core PRIVATE IMAGE_PROCESS_RGA=1)
+            target_include_directories(ipcam_core SYSTEM PRIVATE ${RKMEDIA_RGA_INCLUDE_DIR})
+            target_link_libraries(ipcam_core PUBLIC ${RKMEDIA_RGA_LIBRARY})
+        else()
+            message(STATUS "librga SDK not found; setOsd enable=1 will report unsupported")
+        endif()
+    endif()
     target_link_libraries(ipcam_core PUBLIC media_capability video_frame_rate rockchip_mpp rtsp_server eXosip2 osip2 osipparser2 ssl crypto logger pthread m)
     target_enable_webrtc_output(ipcam_core)
     target_enable_opus_codec(ipcam_core)

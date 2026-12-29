@@ -1594,6 +1594,7 @@ int v4l2_capture_acquire_frame(V4L2CaptureCtx *ctx,
     pthread_mutex_lock(&ctx->buffer_lock);
     ctx->buffer_refs[buf.index].refs = 1;
     ctx->buffer_refs[buf.index].sequence = buf.sequence;
+    ctx->buffer_refs[buf.index].data_offset = planes[0].data_offset;
     ctx->buffer_refs[buf.index].timestamp_us = driver_ts_us;
     pthread_mutex_unlock(&ctx->buffer_lock);
     *buffer_ref = &ctx->buffer_refs[buf.index];

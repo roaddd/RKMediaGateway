@@ -8,6 +8,7 @@
 #include "ipcamInternal.h"
 #include "ipcamSetup.h"
 #include "record.h"
+#include "imageProcess.h"
 #include "ipcamControl.h"
 #include "ipcamClock.h"
 #include "ipcamCapabilityAdapter.h"
@@ -198,6 +199,11 @@ static int ipcam_initialize(IpCam *ctx, const IpCamConfig *config)
         LOG_ERROR("ipcam_create failed: init runtime stats");
         goto fail;
     }
+
+    /* 图像服务可独立失效，视频和录像资源继续由原链路管理。 */
+    ctx->image_process = image_process_create(ctx->config.video.stream_count);
+    if (!ctx->image_process)
+        LOG_WARN("init ipcam image process failed");
 
     /* 初始化调试命令 */
     if (ipcam_debug_register_debug_commands(ctx) != 0)
@@ -506,6 +512,7 @@ int ipcam_run(IpCam *ctx)
         ret = -1;
 
 out:
+    image_process_stop(ctx->image_process);
     cleanup_run_resources(ctx, &res);
     return ret;
 }
@@ -531,6 +538,7 @@ void ipcam_request_stop(IpCam *ctx)
         return;
     /* 先发布停止状态再唤醒主循环，资源由既定清理链路统一释放。 */
     __atomic_store_n(&ctx->running, 0, __ATOMIC_RELEASE);
+    image_process_stop(ctx->image_process);
     ipcam_notify_control(ctx);
 }
 
@@ -545,6 +553,8 @@ static void ipcam_cleanup(IpCam *ctx)
     if (!ctx)
         return;
 
+    image_process_destroy(ctx->image_process);
+    ctx->image_process = NULL;
     deinit_ipcam_outputs(ctx);
 
     talkback_result = audio_talkback_deinit();

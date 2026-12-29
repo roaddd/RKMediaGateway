@@ -8,12 +8,14 @@
 #include "ipcamConfigReport.h"
 #include "record.h"
 #include "ipcamCapabilityAdapter.h"
+#include "imageProcess.h"
 #include "../../ipcamPolicy.h"
 
 #include "logger.h"
 #include "debugCommandServer.h"
 
 #include <errno.h>
+#include <ctype.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
@@ -1771,7 +1773,220 @@ static int ipcam_shell_clear_rtcp(void *user_data, const char *input, char *outp
 }
 
 /**
- * @description: 注册 ipcam 相关 shell 调试命令。
+ * @brief 解析调试命令的码流名称及其后续参数。
+ * @param[in] ctx 网关上下文。
+ * @param[in,out] input 输入参数，成功时指向剩余参数。
+ * @param[in] default_main 允许缺省时选 main。
+ * @return 启用的码流索引，或负的错误码。
+ */
+static int image_command_stream(const IpCam *ctx, const char **input, int default_main)
+{
+    const char *start = *input ? *input : "";
+    const char *name = NULL;
+    size_t length = 0;
+    int index = 0;
+
+    while (isspace((unsigned char)*start))
+        ++start;
+    length = strcspn(start, " \t");
+    *input = start + length;
+    while (isspace((unsigned char)**input))
+        ++*input;
+    if (!length && default_main)
+    {
+        start = "main";
+        length = 4;
+    }
+    for (index = 0; index < ctx->config.video.stream_count; ++index)
+    {
+        name = ctx->config.video.streams[index].name;
+        if (name && strlen(name) == length && strncmp(start, name, length) == 0)
+            return ctx->video.streams[index].enabled ? index : MEDIA_ERR_NOT_READY;
+    }
+    return MEDIA_ERR_NOT_FOUND;
+}
+
+/**
+ * @brief 解析 OSD 开关或本次更新的键值。
+ * @param[in] input setOsd 的码流名之后的参数。
+ * @param[out] update 更新字段值。
+ * @param[out] fields 已提供字段的位图。
+ * @return 解析结果。
+ */
+static MediaResult parse_osd_update(const char *input, ImageOsdConfig *update, unsigned *fields)
+{
+    static const struct {
+        const char *name;
+        size_t offset;
+        unsigned field;
+    } keys[] = {
+        {"enable", offsetof(ImageOsdConfig, enable), IMAGE_OSD_ENABLE},
+        {"time_enable", offsetof(ImageOsdConfig, time_enable), IMAGE_OSD_TIME},
+        {"x", offsetof(ImageOsdConfig, x), IMAGE_OSD_X},
+        {"y", offsetof(ImageOsdConfig, y), IMAGE_OSD_Y},
+        {"scale", offsetof(ImageOsdConfig, scale), IMAGE_OSD_SCALE},
+        {"background", offsetof(ImageOsdConfig, background), IMAGE_OSD_BACKGROUND}
+    };
+    size_t length = 0;
+    size_t key_length = 0;
+    size_t index = 0;
+    const char *equal = NULL;
+    char *end = NULL;
+    long number = 0;
+
+    if (strcmp(input, "on") == 0 || strcmp(input, "off") == 0)
+    {
+        update->enable = strcmp(input, "on") == 0;
+        *fields = IMAGE_OSD_ENABLE;
+        return MEDIA_OK;
+    }
+    while (*input)
+    {
+        /* text 位于末尾，保留文本内的空格。 */
+        if (strncmp(input, "text=", 5) == 0)
+        {
+            length = strlen(input + 5);
+            if (length >= sizeof(update->text))
+                return MEDIA_ERR_INVALID_PARAM;
+            memcpy(update->text, input + 5, length + 1);
+            *fields |= IMAGE_OSD_TEXT;
+            return MEDIA_OK;
+        }
+        length = strcspn(input, " \t");
+        equal = memchr(input, '=', length);
+        if (!equal)
+            return MEDIA_ERR_INVALID_PARAM;
+        key_length = (size_t)(equal - input);
+        for (index = 0; index < sizeof(keys) / sizeof(keys[0]); ++index)
+            if (strlen(keys[index].name) == key_length &&
+                strncmp(input, keys[index].name, key_length) == 0)
+                break;
+        if (index == sizeof(keys) / sizeof(keys[0]) || (*fields & keys[index].field))
+            return MEDIA_ERR_INVALID_PARAM;
+        errno = 0;
+        number = strtol(equal + 1, &end, 10);
+        if (errno != 0 || end == equal + 1 || end != input + length ||
+            number < 0 || number > INT_MAX)
+            return MEDIA_ERR_INVALID_PARAM;
+        *(int *)((char *)update + keys[index].offset) = (int)number;
+        *fields |= keys[index].field;
+        input += length;
+        while (isspace((unsigned char)*input))
+            ++input;
+    }
+    return *fields ? MEDIA_OK : MEDIA_ERR_INVALID_PARAM;
+}
+
+/**
+ * @brief 提交指定码流的 OSD 运行期配置。
+ * @param[in] user_data 网关上下文。
+ * @param[in] input 码流名称及 on、off 或键值。
+ * @param[out] output 调试命令回复。
+ * @return MEDIA_OK 表示已接收，生效状态由 getOsd 查询。
+ */
+static int ipcam_shell_set_osd(void *user_data, const char *input, char *output)
+{
+    IpCam *ctx = user_data;
+    ImageOsdConfig update = {0};
+    uint64_t version = 0;
+    unsigned fields = 0;
+    size_t offset = 0;
+    int stream = image_command_stream(ctx, &input, 0);
+    MediaResult result = stream < 0 ? (MediaResult)stream : parse_osd_update(input, &update, &fields);
+
+    if (result == MEDIA_OK && !ipcam_is_running(ctx))
+        result = MEDIA_ERR_STOPPED;
+    if (result == MEDIA_OK)
+        result = image_process_set_osd(ctx->image_process, stream, &update, fields, &version);
+    if (result == MEDIA_OK)
+        debug_command_reply_append(output, &offset, "result=accepted version=%" PRIu64 "\n", version);
+    else
+    {
+        LOG_WARN("setOsd rejected stream=%d fields=0x%x result=%d", stream, fields, result);
+        debug_command_reply_append(output, &offset, "result=error ret=%d%s\n", result,
+                                   result == MEDIA_ERR_UNSUPPORTED ? " reason=rga_osd_unavailable" : "");
+    }
+    return result;
+}
+
+/**
+ * @brief 查询某路 OSD 的生效配置与处理状态。
+ * @param[in] user_data 网关上下文。
+ * @param[in] input 码流名称。
+ * @param[out] output 调试命令回复。
+ * @return 查询结果。
+ */
+static int ipcam_shell_get_osd(void *user_data, const char *input, char *output)
+{
+    IpCam *ctx = user_data;
+    ImageOsdStatus status = {0};
+    size_t offset = 0;
+    int stream = image_command_stream(ctx, &input, 0);
+    MediaResult result = stream < 0 ? (MediaResult)stream : MEDIA_OK;
+
+    if (result == MEDIA_OK)
+        result = *input ? MEDIA_ERR_INVALID_PARAM :
+                 image_process_get_osd(ctx->image_process, stream, &status);
+    if (result != MEDIA_OK)
+    {
+        LOG_WARN("getOsd failed stream=%d result=%d", stream, result);
+        debug_command_reply_append(output, &offset, "result=error ret=%d\n", result);
+        return result;
+    }
+    debug_command_reply_append(output, &offset,
+                               "stream=%s backend=%s applied_version=%" PRIu64
+                               " pending_version=%" PRIu64 " failed_version=%" PRIu64 "\n"
+                               "enable=%d time_enable=%d x=%d y=%d scale=%d background=%d text=%s\n",
+                               ctx->config.video.streams[stream].name, status.backend,
+                               status.applied_version, status.pending_version, status.failed_version,
+                               status.config.enable, status.config.time_enable, status.config.x,
+                               status.config.y, status.config.scale, status.config.background,
+                               status.config.text);
+    return MEDIA_OK;
+}
+
+/**
+ * @brief 抓取指定码流的下一帧并写入 JPEG。
+ * @param[in] user_data 网关上下文。
+ * @param[in] input 可选码流名称和输出路径。
+ * @param[out] output 调试命令回复。
+ * @return 抓图结果。
+ */
+static int ipcam_shell_snapshot(void *user_data, const char *input, char *output)
+{
+    IpCam *ctx = user_data;
+    ImageSnapshotResult snapshot = {0};
+    const IpCamStreamConfig *config = NULL;
+    size_t offset = 0;
+    int stream = image_command_stream(ctx, &input, 1);
+    MediaResult result = stream < 0 ? (MediaResult)stream : MEDIA_OK;
+
+    if (result == MEDIA_OK && !ipcam_is_running(ctx))
+        result = MEDIA_ERR_STOPPED;
+    if (result == MEDIA_OK)
+    {
+        config = &ctx->config.video.streams[stream];
+        result = image_process_snapshot(ctx->image_process, stream, config->name, input,
+                                         config->width, config->height, &snapshot);
+    }
+    if (result != MEDIA_OK)
+    {
+        LOG_WARN("snapshot failed stream=%d result=%d", stream, result);
+        debug_command_reply_append(output, &offset, "result=error ret=%d\n", result);
+        return result;
+    }
+    debug_command_reply_append(output, &offset,
+                               "result=ok stream=%s size=%dx%d bytes=%zu encode_us=%" PRIu64
+                               " frame_id=%" PRIu64 " osd_version=%" PRIu64 " path=%s\n",
+                               config->name, snapshot.width, snapshot.height, snapshot.jpeg_size,
+                               snapshot.encode_us, snapshot.frame_id, snapshot.osd_version, snapshot.path);
+    return MEDIA_OK;
+}
+
+/**
+ * @brief 注册 ipcam 相关 shell 调试命令。
+ * @param[in,out] ctx 网关上下文。
+ * @return 0 成功，-1 失败。
  */
 int ipcam_debug_register_debug_commands(IpCam *ctx)
 {
@@ -1785,6 +2000,9 @@ int ipcam_debug_register_debug_commands(IpCam *ctx)
         {"getFps", "- 查看当前设定帧率、目标帧率和切换状态", ipcam_shell_get_fps},
         {"setFps", "<15|30|60|auto> - 设置采集帧率档位或恢复自动控制", ipcam_shell_set_fps},
         {"setBitrate", "<stream_id> <Mbps|auto> - 设置指定码流码率或恢复自动控制", ipcam_shell_set_bitrate},
+        {"setOsd", "<stream> <on|off|key=value ...> - 提交 OSD 配置", ipcam_shell_set_osd},
+        {"getOsd", "<stream> - 查询 OSD 配置、版本及实际后端", ipcam_shell_get_osd},
+        {"snapshot", "[stream] [path] - 抓取指定码流的 JPEG", ipcam_shell_snapshot},
         {"getIsp", "- 查看 ISP 和自动曝光运行状态", ipcam_shell_get_isp},
         {"getAdapt", "- 查看场景、网络与发送节奏的自适应状态", ipcam_shell_get_adapt},
         {"getRecord", "- 查看本地录像状态、覆盖模式和写入统计", ipcam_shell_get_record},
@@ -1797,15 +2015,17 @@ int ipcam_debug_register_debug_commands(IpCam *ctx)
         {"injectRtcp", "<stream_idx> <fraction_lost 0-255> <rtt_ms> <jitter> - 注入调试用 RTCP 统计", ipcam_shell_inject_rtcp},
         {"clearRtcp", "<stream_idx|all> - 清除指定码流或所有码流的 RTCP 调试状态", ipcam_shell_clear_rtcp},
     };
+    size_t i = 0;
+    int result = 0;
 
     if (!ctx)
     {
         LOG_ERROR("ipcam_debug_register_debug_commands failed: ctx is NULL");
         return -1;
     }
-    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i)
+    for (i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i)
     {
-        int result = regDebugCmdWithDescription(commands[i].name, commands[i].description, commands[i].handler, ctx);
+        result = regDebugCmdWithDescription(commands[i].name, commands[i].description, commands[i].handler, ctx);
         if (result != MEDIA_OK)
         {
             LOG_ERROR("ipcam_debug_register_debug_commands failed: command=%s ret=%d", commands[i].name, result);

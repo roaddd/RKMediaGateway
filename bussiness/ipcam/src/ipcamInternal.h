@@ -269,6 +269,7 @@ struct IpCam {
     int control_event_fd;               /* 主循环通知 fd，初始化后保持有效直到通知方全部退出。 */
     int control_event_ready;            /* 通知 fd 是否已创建，兼容部分初始化后的清理。 */
     struct RecordModule *record;         /* 本地录像模块，文件由其写线程独占。 */
+    struct ImageProcess *image_process;  /* 各路 OSD 状态及抓图线程。 */
 };
 
 typedef struct {

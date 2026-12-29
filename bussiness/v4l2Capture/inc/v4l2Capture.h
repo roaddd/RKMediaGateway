@@ -43,6 +43,7 @@ typedef struct {
     int index;               /* 对应驱动 buffer 下标。 */
     int refs;                /* 仍持有该 buffer 的上层引用数，归零后 QBUF 回驱动。 */
     uint32_t sequence;       /* 驱动为本次出队帧填写的采集序号。 */
+    uint32_t data_offset;    /* 单平面数据相对 mmap 起点的偏移。 */
     uint64_t timestamp_us;   /* 驱动为本次出队帧填写的时间戳，单位微秒。 */
 } V4L2CaptureBufferRef;
 
