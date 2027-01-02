@@ -6,6 +6,14 @@
 /docs
 *.md
 /thirdparty/*
+# 板端 Web 静态文件随源码发布，同时忽略此目录中的临时产物。
+!/thirdparty/web/
+/thirdparty/web/*
+!/thirdparty/web/index.html
+!/thirdparty/web/style.css
+!/thirdparty/web/app.js
+!/thirdparty/web/device-management.js
+!/thirdparty/web/keyframe-worker.js
 /test
 !/test/
 /test/*

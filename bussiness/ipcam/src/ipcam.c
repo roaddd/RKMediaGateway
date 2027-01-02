@@ -10,6 +10,7 @@
 #include "record.h"
 #include "imageProcess.h"
 #include "ipcamControl.h"
+#include "ipcamManagement.h"
 #include "ipcamClock.h"
 #include "ipcamCapabilityAdapter.h"
 #include "ipcamMetrics.h"
@@ -199,6 +200,7 @@ static int ipcam_initialize(IpCam *ctx, const IpCamConfig *config)
         LOG_ERROR("ipcam_create failed: init runtime stats");
         goto fail;
     }
+    ipcam_publish_fps_status(ctx, 0, 0);
 
     /* 图像服务可独立失效，视频和录像资源继续由原链路管理。 */
     ctx->image_process = image_process_create(ctx->config.video.stream_count);
@@ -493,6 +495,7 @@ int ipcam_run(IpCam *ctx)
         ret = -1;
         goto out;
     }
+    ipcam_publish_fps_status(ctx, 1, 0);
     while (ipcam_is_running(ctx))
     {
         ret = wait_for_ipcam_control(ctx, &res);
@@ -512,6 +515,7 @@ int ipcam_run(IpCam *ctx)
         ret = -1;
 
 out:
+    ipcam_publish_fps_status(ctx, 0, 0);
     image_process_stop(ctx->image_process);
     cleanup_run_resources(ctx, &res);
     return ret;
@@ -527,6 +531,16 @@ int ipcam_is_running(const IpCam *ctx)
     if (!ctx)
         return 0;
     return __atomic_load_n(&ctx->running, __ATOMIC_ACQUIRE) != 0;
+}
+
+/** @brief 获取已归一化的设备标识和实际选中的 WebRTC 逻辑码流。 */
+void ipcam_get_webrtc_identity(const IpCam *ctx, const char **device_id, const char **stream_id)
+{
+    int selected = ctx->config.output.webrtc_video.selected_stream_index;
+
+    *device_id = ctx->config.output.webrtc_shared.cloud.device_id;
+    *stream_id = selected >= 0 && selected < ctx->config.video.stream_count
+        ? ctx->config.video.streams[selected].webrtc.signaling.stream_id : "";
 }
 
 /**

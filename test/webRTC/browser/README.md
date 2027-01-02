@@ -1,5 +1,29 @@
 # RKMediaGateway WebRTC 浏览器测试页
 
+## RK3568 内置设备管理页
+
+Web 静态文件在仓库的 `thirdparty/web/`。在编译服务器执行 `./build/build.sh rk_ipcam Release`。CMake 在交叉编译 sysroot 中检测到 libevent 后，将管理服务编入 `rk_ipcam`，并将静态文件复制到 `build/output/web/`。部署时把 `build/output/rk_ipcam` 和整个 `build/output/web/` 一起复制到板端应用目录。例如在 `/opt/ipcam` 启动应用时，页面入口文件为 `/opt/ipcam/web/index.html`。若构建提示找不到 libevent，用包含 libevent 开发文件的 Buildroot sysroot 重新配置。`-DENABLE_IPCAM_WEB=OFF` 可以显式关闭这项构建功能。
+
+在板端的部署目录启动应用。为管理页使用单独的随机令牌，至少 24 个字符，只允许字母、数字、`-` 和 `_`。可以用 `openssl rand -hex 24` 生成，再在启动时输入。
+
+```sh
+read -r -s RK_IPCAM_WEB_TOKEN
+export RK_IPCAM_WEB_TOKEN
+./rk_ipcam ipcam.toml
+```
+
+服务只有在设置管理令牌后才启动，监听板端 `127.0.0.1:8081`。可用 `RK_IPCAM_WEB_PORT` 修改端口，用 `RK_IPCAM_WEB_DIR` 指定静态文件目录。开发机通过已有的 SSH 账户转发端口。
+
+```sh
+ssh -N -L 8081:127.0.0.1:8081 <板端用户>@<板端IP>
+```
+
+在开发机打开 `http://127.0.0.1:8081/`，输入设备管理令牌并点击「读取设备」。页面会读取板端当前注册的设备和码流标识，然后可用原有信令地址及浏览器信令 Token 打开 WebRTC 预览。设备管理令牌只在当前页面内存中使用，刷新后重新输入。
+
+板上验收时选一个设备支持的固定帧率，等待显示「已生效」，再切回自动。可用 `./ipcamctl getFps` 对照当前、目标帧率，用 `./ipcamctl getStatus` 对照主采集实测帧率。`202` 代表控制循环收到待处理请求，帧率在采集和编码事务完成后才显示生效。没有有效的采样窗口时，实测值显示「等待测量」。帧率覆盖是运行时设置。
+
+## 本机 WebRTC 连通性测试
+
 这是第一阶段浏览器连通性测试页面，用于验证：
 
 - WebSocket 信令连接。
@@ -10,23 +34,23 @@
 - 视频、音频 Track 接收。
 - 主动发送 RTCP PLI/FIR，并统计关键帧到达和出图耗时。
 
-启动静态页面：
+从项目根目录在本机启动静态服务。测试入口位于 `test/webRTC/browser/index.html`，使用 `thirdparty/web/` 中的共享 WebRTC 脚本、样式和 worker。设备管理页面由板端 `rk_ipcam` 提供，帧率等管理操作在板端页面上联调。
 
 ```bash
-cd RKMediaGateway/test/webRTC/browser
-python3 -m http.server --bind 0.0.0.0 8081
+cd RKMediaGateway
+python3 -m http.server --bind 127.0.0.1 8081
 ```
 
 浏览器访问：
 
 ```text
-http://设备IP:8081
+http://127.0.0.1:8081/test/webRTC/browser/
 ```
 
-默认信令地址：
+信令地址示例：
 
 ```text
-ws://192.168.1.3:8000/browser
+ws://SIGNALING_HOST:8000/browser
 ```
 
 如果使用 libdatachannel 示例里的按 ID 转发信令服务器，浏览器端 `Remote ID` 填 `server`，设备端 WebSocket 客户端使用 `server` 作为本地 ID。

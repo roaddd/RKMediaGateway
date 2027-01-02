@@ -8,6 +8,8 @@
 #include "ipcamConfigReport.h"
 #include "record.h"
 #include "ipcamCapabilityAdapter.h"
+#include "ipcamControl.h"
+#include "ipcamManagement.h"
 #include "imageProcess.h"
 #include "../../ipcamPolicy.h"
 
@@ -533,7 +535,7 @@ static int ipcam_shell_get_status(void *user_data, const char *input, char *outp
 static int ipcam_shell_get_fps(void *user_data, const char *input, char *output)
 {
     IpCam *ctx = NULL;
-    MediaLightFpsState *state = NULL;
+    MediaLightFpsState state = {0};
     char *reply = NULL;
     size_t offset = 0;
 
@@ -547,25 +549,25 @@ static int ipcam_shell_get_fps(void *user_data, const char *input, char *output)
     }
 
     ctx = (IpCam *)user_data;
-    state = &ctx->policy.light_fps;
+    state = ipcam_get_light_fps_snapshot(ctx);
     reply = output;
     reply[0] = '\0';
 
     debug_command_reply_append(reply, &offset, "cmd=getFps\n");
     debug_command_reply_append(reply, &offset, "light_fps_enabled=%d\n", ctx->config.policy.light_fps.enabled);
-    debug_command_reply_append(reply, &offset, "manual_override=%d\n", state->manual_override);
-    debug_command_reply_append(reply, &offset, "current_fps=%d\n", state->current_fps);
-    debug_command_reply_append(reply, &offset, "target_fps=%d\n", state->target_fps);
-    debug_command_reply_append(reply, &offset, "pending_fps=%d\n", state->pending_fps);
+    debug_command_reply_append(reply, &offset, "manual_override=%d\n", state.manual_override);
+    debug_command_reply_append(reply, &offset, "current_fps=%d\n", state.current_fps);
+    debug_command_reply_append(reply, &offset, "target_fps=%d\n", state.target_fps);
+    debug_command_reply_append(reply, &offset, "pending_fps=%d\n", state.pending_fps);
     debug_command_reply_append(reply, &offset,
                                "# current_fps 是控制层当前设定档位，target_fps 是目标档位，pending_fps 是候选档位。\n"
                                "# 实测采集帧率和编码输出帧率请查看 getStatus。\n");
-    debug_command_reply_append(reply, &offset, "ae_scene_evaluation_paused=%d\n", state->manual_override);
-    debug_command_reply_append(reply, &offset, "ae_scene_low_light_detected=%d\n", state->ae_scene_low_light_detected);
-    debug_command_reply_append(reply, &offset, "ae_scene_bright_detected=%d\n", state->ae_scene_bright_detected);
-    debug_command_reply_append(reply, &offset, "last_evaluate_ms=%" PRIu64 "\n", state->last_evaluate_ts_us / 1000ULL);
-    debug_command_reply_append(reply, &offset, "last_switch_ms=%" PRIu64 "\n", state->last_switch_ts_us / 1000ULL);
-    debug_command_reply_append(reply, &offset, "reason=%s\n", state->reason);
+    debug_command_reply_append(reply, &offset, "ae_scene_evaluation_paused=%d\n", state.manual_override);
+    debug_command_reply_append(reply, &offset, "ae_scene_low_light_detected=%d\n", state.ae_scene_low_light_detected);
+    debug_command_reply_append(reply, &offset, "ae_scene_bright_detected=%d\n", state.ae_scene_bright_detected);
+    debug_command_reply_append(reply, &offset, "last_evaluate_ms=%" PRIu64 "\n", state.last_evaluate_ts_us / 1000ULL);
+    debug_command_reply_append(reply, &offset, "last_switch_ms=%" PRIu64 "\n", state.last_switch_ts_us / 1000ULL);
+    debug_command_reply_append(reply, &offset, "reason=%s\n", state.reason);
 
     return 0;
 }
@@ -579,166 +581,61 @@ static int ipcam_shell_get_fps(void *user_data, const char *input, char *output)
  */
 static int ipcam_shell_set_fps(void *user_data, const char *input, char *output)
 {
-    IpCam *ctx = NULL;
-    MediaLightFpsState *state = NULL;
-    MediaVideoEncodeCapability video_capability = {0};
-    MediaVideoCapabilityValidation video_validation = {0};
-    MediaResult capability_result = MEDIA_ERR;
-    char *reply = NULL;
+    IpCam *ctx = user_data;
+    IpCamFpsRequestResult result;
+    IpCamFpsStatus status;
     char *end = NULL;
     size_t offset = 0;
-    long fps_value = 0;
-    int target_fps = 0;
+    long fps = 0;
 
-    if (!user_data || !output)
+    if (!ctx || !output)
+        return -1;
+
+    output[0] = '\0';
+    debug_command_reply_append(output, &offset, "cmd=setFps\n");
+    if (!input || !input[0])
     {
-        LOG_ERROR("ipcam_shell_set_fps failed: invalid argument user_data=%p output=%p",
-                  user_data,
-                  (void *)output);
+        debug_command_reply_append(output, &offset, "ret=-1\nerror=missing fps input\nusage=setFps <15|30|60|auto>\n");
         return -1;
     }
-
-    ctx = (IpCam *)user_data;
-    state = &ctx->policy.light_fps;
-    reply = output;
-    reply[0] = '\0';
-    debug_command_reply_append(reply, &offset, "cmd=setFps\n");
-
-    if (!input || input[0] == '\0')
+    if (strcmp(input, "auto") != 0)
     {
-        LOG_ERROR("ipcam_shell_set_fps failed: missing input");
-        debug_command_reply_append(reply, &offset, "ret=-1\n");
-        debug_command_reply_append(reply, &offset, "error=missing fps input\n");
-        debug_command_reply_append(reply, &offset, "usage=setFps <15|30|60|auto>\n");
-        return -1;
-    }
-
-    if (strcmp(input, "auto") == 0)
-    {
-        if (!state->manual_override)
+        errno = 0;
+        fps = strtol(input, &end, 10);
+        if (errno || end == input || *end)
         {
-            LOG_WARN("[DYNAMIC_FPS] manual override already disabled by shell current=%d target=%d",
-                     state->current_fps,
-                     state->target_fps);
+            debug_command_reply_append(output, &offset, "ret=-1\nerror=invalid fps input\nusage=setFps <15|30|60|auto>\n");
+            return -1;
         }
-        state->manual_override = 0;
-        state->pending_fps = 0;
-        state->pending_since_ts_us = 0;
-        snprintf(state->reason, sizeof(state->reason), "%s", "manual override disabled");
-        ipcam_notify_control(ctx);
-        LOG_WARN("[DYNAMIC_FPS] manual override disabled by shell current=%d target=%d",
-                 state->current_fps,
-                 state->target_fps);
-        debug_command_reply_append(reply, &offset, "ret=0\n");
-        debug_command_reply_append(reply, &offset, "manual_override=0\n");
-        debug_command_reply_append(reply, &offset, "current_fps=%d\n", state->current_fps);
-        debug_command_reply_append(reply, &offset, "target_fps=%d\n", state->target_fps);
-        return 0;
+        if (fps != 15 && fps != 30 && fps != 60)
+        {
+            debug_command_reply_append(output, &offset, "ret=-1\nerror=unsupported fps %ld\nsupported=15,30,60\n", fps);
+            return -1;
+        }
     }
 
-    errno = 0;
-    fps_value = strtol(input, &end, 10);
-    if (errno != 0 || end == input || (end && end[0] != '\0'))
+    result = ipcam_request_capture_fps(ctx, (int)fps);
+    if (result.code != IPCAM_FPS_ACCEPTED)
     {
-        LOG_ERROR("ipcam_shell_set_fps failed: invalid fps input='%s' errno=%d",
-                  input,
-                  errno);
-        debug_command_reply_append(reply, &offset, "ret=-1\n");
-        debug_command_reply_append(reply, &offset, "error=invalid fps input\n");
-        debug_command_reply_append(reply, &offset, "usage=setFps <15|30|60|auto>\n");
+        debug_command_reply_append(output, &offset, "ret=%d\nerror=%s\n",
+                                   result.code == IPCAM_FPS_UNSUPPORTED ? result.capability_result : -1,
+                                   ipcam_fps_request_message(result.code));
+        if (result.code == IPCAM_FPS_UNSUPPORTED)
+        {
+            debug_command_reply_append(output, &offset, "reason=%s rejected_stream=%d\n",
+                                       media_video_capability_code_string(result.validation.code),
+                                       result.validation.rejected_stream_index);
+            debug_command_reply_append(output, &offset, "requested_pixels_per_second=%" PRIu64 "\nlimit_pixels_per_second=%" PRIu64 "\n",
+                                       result.validation.requested_pixels_per_second,
+                                       result.validation.limit_pixels_per_second);
+        }
         return -1;
     }
 
-    if (fps_value != 15 && fps_value != 30 && fps_value != 60)
-    {
-        LOG_ERROR("ipcam_shell_set_fps failed: unsupported fps=%ld", fps_value);
-        debug_command_reply_append(reply, &offset, "ret=-1\n");
-        debug_command_reply_append(reply, &offset, "error=unsupported fps %ld\n", fps_value);
-        debug_command_reply_append(reply, &offset, "supported=15,30,60\n");
-        return -1;
-    }
-
-    target_fps = (int)fps_value;
-    if (!ipcam_is_running(ctx))
-    {
-        LOG_ERROR("ipcam_shell_set_fps failed: ipcam not running target=%d current=%d",
-                  target_fps,
-                  state->current_fps);
-        debug_command_reply_append(reply, &offset, "ret=-1\n");
-        debug_command_reply_append(reply, &offset, "error=ipcam not running\n");
-        return -1;
-    }
-    if (!ctx->video.captures[0].ready)
-    {
-        LOG_ERROR("ipcam_shell_set_fps failed: capture source 0 not ready target=%d", target_fps);
-        debug_command_reply_append(reply, &offset, "ret=-1\n");
-        debug_command_reply_append(reply, &offset, "error=capture source 0 not ready\n");
-        return -1;
-    }
-    if (!ctx->config.policy.light_fps.enabled)
-    {
-        LOG_ERROR("ipcam_shell_set_fps failed: light_fps disabled, async fps transition is not driven target=%d",
-                  target_fps);
-        debug_command_reply_append(reply, &offset, "ret=-1\n");
-        debug_command_reply_append(reply, &offset, "error=light_fps disabled\n");
-        debug_command_reply_append(reply, &offset, "hint=enable light_fps or extend transition driver for manual mode\n");
-        return -1;
-    }
-
-    /*
-     * 在修改手动覆盖状态前预检完整码流组合。校验失败时保留原有自动/手动状态，
-     * 同时把明确的能力拒绝原因返回给调试客户端。
-     */
-    capability_result = ipcam_evaluate_video_source_fps(&ctx->config.video,
-                                                                 0,
-                                                                 target_fps,
-                                                                 &video_capability,
-                                                                 &video_validation);
-    if (capability_result != MEDIA_OK)
-    {
-        LOG_ERROR("ipcam_shell_set_fps failed: capability rejected target=%d result=%d reason=%s requested_pixels_per_second=%" PRIu64 " limit_pixels_per_second=%" PRIu64,
-                  target_fps,
-                  capability_result,
-                  media_video_capability_code_string(video_validation.code),
-                  video_validation.requested_pixels_per_second,
-                  video_validation.limit_pixels_per_second);
-        debug_command_reply_append(reply, &offset, "ret=%d\n", capability_result);
-        debug_command_reply_append(reply, &offset, "error=video capability rejected\n");
-        debug_command_reply_append(reply,
-                                   &offset,
-                                   "reason=%s rejected_stream=%d\n",
-                                   media_video_capability_code_string(video_validation.code),
-                                   video_validation.rejected_stream_index);
-        debug_command_reply_append(reply,
-                                   &offset,
-                                   "requested_pixels_per_second=%" PRIu64 "\nlimit_pixels_per_second=%" PRIu64 "\n",
-                                   video_validation.requested_pixels_per_second,
-                                   video_validation.limit_pixels_per_second);
-        return -1;
-    }
-
-    if (target_fps == state->current_fps)
-    {
-        LOG_WARN("[DYNAMIC_FPS] manual override target equals current fps current=%d target=%d",
-                 state->current_fps,
-                 target_fps);
-    }
-
-    state->manual_override = 1;
-    state->target_fps = target_fps;
-    state->pending_fps = target_fps;
-    state->pending_since_ts_us = 0;
-    snprintf(state->reason, sizeof(state->reason), "manual shell target fps=%d", target_fps);
-    ipcam_notify_control(ctx);
-    LOG_WARN("[DYNAMIC_FPS] manual override target set by shell current=%d target=%d",
-             state->current_fps,
-             state->target_fps);
-
-    debug_command_reply_append(reply, &offset, "ret=0\n");
-    debug_command_reply_append(reply, &offset, "manual_override=1\n");
-    debug_command_reply_append(reply, &offset, "current_fps=%d\n", state->current_fps);
-    debug_command_reply_append(reply, &offset, "target_fps=%d\n", state->target_fps);
-    debug_command_reply_append(reply, &offset, "note=async transition will be executed by ipcam main loop\n");
+    status = ipcam_get_fps_status(ctx);
+    debug_command_reply_append(output, &offset, "ret=0\nmanual_override=%d\ncurrent_fps=%d\ntarget_fps=%d\n",
+                               fps != 0, status.current_fps, fps ? (int)fps : status.target_fps);
+    debug_command_reply_append(output, &offset, "note=async transition will be executed by ipcam main loop\n");
     return 0;
 }
 
@@ -987,7 +884,7 @@ static int ipcam_shell_get_adapt(void *user_data, const char *input, char *outpu
     if (ctx->metrics.lock_ready)
         pthread_mutex_lock(&ctx->metrics.lock);
     state = ctx->policy.adaptive;
-    light_state = ctx->policy.light_fps;
+    light_state = ipcam_get_light_fps_snapshot(ctx);
     if (ctx->metrics.lock_ready)
         pthread_mutex_unlock(&ctx->metrics.lock);
 

@@ -34,7 +34,143 @@
 #include <time.h>
 #include <unistd.h>
 #include "ipcamControl.h"
+#include "ipcamManagement.h"
 #include "ipcamSetup.h"
+
+/** @brief 提供跨 CLI 和 HTTP 的一致请求结果描述。 */
+const char *ipcam_fps_request_message(IpCamFpsRequestCode code)
+{
+    switch (code)
+    {
+    case IPCAM_FPS_ACCEPTED: return "accepted";
+    case IPCAM_FPS_INVALID: return "invalid fps input";
+    case IPCAM_FPS_NOT_READY: return "ipcam or capture source not ready";
+    case IPCAM_FPS_DISABLED: return "light_fps disabled";
+    case IPCAM_FPS_UNSUPPORTED: return "video capability rejected";
+    }
+    return "unknown fps request result";
+}
+
+/** @brief 预检采集和编码能力，再通过请求槽唤醒控制循环。 */
+IpCamFpsRequestResult ipcam_request_capture_fps(IpCam *ctx, int fps)
+{
+    IpCamFpsRequestResult result = {0};
+    MediaVideoEncodeCapability capability = {0};
+
+    result.code = IPCAM_FPS_INVALID;
+    if (!ctx || (fps != 0 && fps != 15 && fps != 30 && fps != 60))
+        return result;
+
+    if (fps && !ctx->config.policy.light_fps.enabled)
+    {
+        result.code = IPCAM_FPS_DISABLED;
+        return result;
+    }
+    if (fps)
+    {
+        result.capability_result = ipcam_evaluate_video_source_fps(&ctx->config.video, 0, fps,
+                                                                 &capability, &result.validation);
+        if (result.capability_result != MEDIA_OK)
+        {
+            result.code = IPCAM_FPS_UNSUPPORTED;
+            return result;
+        }
+    }
+
+    /* 就绪状态与待处理请求共用一把锁，避免停止后再提交。 */
+    pthread_mutex_lock(&ctx->metrics.lock);
+    if (!ctx->metrics.fps_ready || !ipcam_is_running(ctx) || (fps && !ctx->video.captures[0].ready))
+    {
+        result.code = IPCAM_FPS_NOT_READY;
+    }
+    else
+    {
+        /* 尚未被主循环取走的请求用最新设置覆盖。 */
+        ctx->metrics.fps_request_target = fps;
+        ctx->metrics.fps_request_pending = 1;
+        result.code = IPCAM_FPS_ACCEPTED;
+    }
+    pthread_mutex_unlock(&ctx->metrics.lock);
+    if (result.code == IPCAM_FPS_ACCEPTED)
+        ipcam_notify_control(ctx);
+    return result;
+}
+
+/** @brief 由控制线程取走最新请求并更新其独占的运行时策略。 */
+static void apply_pending_fps_request(IpCam *ctx)
+{
+    MediaLightFpsState *state = &ctx->policy.light_fps;
+    int fps = 0;
+    int pending = 0;
+
+    pthread_mutex_lock(&ctx->metrics.lock);
+    pending = ctx->metrics.fps_request_pending;
+    fps = ctx->metrics.fps_request_target;
+    ctx->metrics.fps_request_pending = 0;
+    /* 在发布本轮硬件状态前，读者仍需看到切换中的状态。 */
+    if (pending)
+        ctx->metrics.fps_switching = 1;
+    pthread_mutex_unlock(&ctx->metrics.lock);
+    if (!pending)
+        return;
+
+    state->manual_override = fps != 0;
+    state->pending_fps = fps;
+    state->pending_since_ts_us = 0;
+    if (fps)
+    {
+        state->target_fps = fps;
+        snprintf(state->reason, sizeof(state->reason), "manual target fps=%d", fps);
+    }
+    else
+    {
+        snprintf(state->reason, sizeof(state->reason), "manual override disabled");
+    }
+    LOG_INFO("[DYNAMIC_FPS] control request applied mode=%s target=%d current=%d",
+             fps ? "manual" : "auto", state->target_fps, state->current_fps);
+}
+
+/** @brief 将控制线程的状态复制到管理和调试线程可读取的快照。 */
+void ipcam_publish_fps_status(IpCam *ctx, int ready, int switching)
+{
+    pthread_mutex_lock(&ctx->metrics.lock);
+    ctx->metrics.fps_snapshot = ctx->policy.light_fps;
+    ctx->metrics.fps_ready = ready;
+    ctx->metrics.fps_switching = switching;
+    pthread_mutex_unlock(&ctx->metrics.lock);
+}
+
+/** @brief 返回一份完整的帧率策略快照。 */
+MediaLightFpsState ipcam_get_light_fps_snapshot(IpCam *ctx)
+{
+    MediaLightFpsState state;
+
+    pthread_mutex_lock(&ctx->metrics.lock);
+    state = ctx->metrics.fps_snapshot;
+    pthread_mutex_unlock(&ctx->metrics.lock);
+    return state;
+}
+
+/** @brief 读取主采集帧率，切换期间隐藏上一档位的实测值。 */
+IpCamFpsStatus ipcam_get_fps_status(IpCam *ctx)
+{
+    IpCamFpsStatus status = {0};
+    const IpCamCaptureFpsConsistencyStats *measured = &ctx->metrics.capture_fps_consistency;
+
+    pthread_mutex_lock(&ctx->metrics.lock);
+    status.ready = ctx->metrics.fps_ready && ipcam_is_running(ctx);
+    status.enabled = ctx->config.policy.light_fps.enabled;
+    status.manual = ctx->metrics.fps_snapshot.manual_override;
+    status.current_fps = ctx->metrics.fps_snapshot.current_fps;
+    status.target_fps = ctx->metrics.fps_snapshot.target_fps;
+    status.switching = ctx->metrics.fps_request_pending || ctx->metrics.fps_switching ||
+                       (status.manual && status.current_fps != status.target_fps);
+    status.measured_valid = status.ready && !status.switching && measured->valid &&
+                            measured->expected_fps == status.current_fps;
+    status.measured_fps = measured->actual_fps;
+    pthread_mutex_unlock(&ctx->metrics.lock);
+    return status;
+}
 
 /**
  * @brief 比较两个编码运行参数是否完全一致。
@@ -1458,6 +1594,7 @@ int process_ipcam_control_and_stats(IpCam *ctx,
     }
 
     /* 执行运行期自适应控制：策略目标刷新、输出 pacer 下发、视频硬件控制下发。 */
+    apply_pending_fps_request(ctx);
     ipcam_run_adaptive_control_once(ctx, res);
 
     /* 使用实际DQBUF帧计数闭环校验控制事务记录的Sensor目标帧率。 */
@@ -1466,6 +1603,8 @@ int process_ipcam_control_and_stats(IpCam *ctx,
         LOG_ERROR("process_ipcam_control_and_stats failed: check capture fps consistency");
         return -1;
     }
+
+    ipcam_publish_fps_status(ctx, 1, res->video_control_transition.phase != IPCAM_FPS_TRANSITION_IDLE);
 
     pthread_mutex_lock(&ctx->metrics.lock);
     ipcam_log_throughput_if_due(ctx);

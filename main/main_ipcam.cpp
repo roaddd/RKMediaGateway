@@ -9,6 +9,10 @@
 #include "defValue.h"
 #include "logger.h"
 
+#ifdef IPCAM_WEB_ENABLED
+#include "ipcamWeb.h"
+#endif
+
 extern "C"
 {
 #include "ipcam.h"
@@ -189,6 +193,9 @@ static void log_main_config_snapshot(const IpCamConfig *config)
 int main(int argc, char **argv)
 {
     IpCam *ipcam = NULL;
+#ifdef IPCAM_WEB_ENABLED
+    IpCamWebServer *web = nullptr; /* 借用 ipcam 的管理服务，需先于 ipcam 销毁。 */
+#endif
     IpCamConfig config = {};
     IpCamSignalContext signal_context;
     sigset_t exit_signal_set;
@@ -271,6 +278,10 @@ int main(int argc, char **argv)
     }
     signal_thread_ready = 1;
 
+#ifdef IPCAM_WEB_ENABLED
+    web = ipcam_web_start(ipcam);
+#endif
+
     ret = ipcam_run(ipcam);
     /* 网关因信号或内部错误返回后，先回收信号线程，再释放初始化期资源。 */
     signal_context.shutdown_requested.store(true);
@@ -283,6 +294,9 @@ int main(int argc, char **argv)
     signal_thread_ready = 0;
 
 out:
+#ifdef IPCAM_WEB_ENABLED
+    ipcam_web_stop(web);
+#endif
     if (signal_thread_ready)
     {
         signal_context.shutdown_requested.store(true);

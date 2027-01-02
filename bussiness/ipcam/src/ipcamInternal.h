@@ -247,6 +247,11 @@ typedef struct {
     IpCamBenchmarkStats benchmark; /* benchmark 埋点配置与统计窗口。 */
     MediaFrameSourceStats capture_sources[IPCAM_MAX_CAPTURE_SOURCES]; /* 主循环缓存的采集源统计快照。 */
     IpCamCaptureFpsConsistencyStats capture_fps_consistency; /* Sensor目标帧率与实际采集帧率的一致性状态。 */
+    MediaLightFpsState fps_snapshot; /* 控制循环发布的帧率策略状态。 */
+    int fps_ready;                  /* 控制循环可接收帧率请求。 */
+    int fps_switching;              /* 已取出的请求仍在处理，或硬件事务尚未完成。 */
+    int fps_request_pending;        /* 请求槽含新值，等待控制循环取走。 */
+    int fps_request_target;         /* 最新请求档位，0 表示解除手动覆盖。 */
     IpCamVideoPipelineStatsTracker video_pipeline[IPCAM_MAX_STREAMS]; /* 正式视频链路累计统计。 */
 } IpCamMetricsRuntime;
 

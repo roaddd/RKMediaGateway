@@ -4,14 +4,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>RK-IPC WebRTC 测试</title>
-    <link rel="stylesheet" href="style.css?v=20261030-video-diagnostics-1">
+    <link rel="stylesheet" href="../../../thirdparty/web/style.css?v=20270102-shared-preview">
 </head>
 <body>
     <main class="page">
         <section class="toolbar">
             <div class="field">
                 <label for="wsUrl">云端 WebSocket 地址</label>
-                <input id="wsUrl" type="text" value="ws://124.223.168.114:8765/browser" spellcheck="false">
+                <input id="wsUrl" type="text" placeholder="ws://SIGNALING_HOST:8765/browser" spellcheck="false">
             </div>
             <button id="wsConnectBtn" type="button">连接 WS</button>
             <button id="wsCloseBtn" type="button" disabled>断开</button>
@@ -20,7 +20,7 @@
         <section class="toolbar toolbar-options">
             <div class="field small">
                 <label for="cloudDeviceId">设备 ID</label>
-                <input id="cloudDeviceId" type="text" value="rk3568-001" spellcheck="false">
+                <input id="cloudDeviceId" type="text" placeholder="DEVICE_ID" spellcheck="false">
             </div>
             <div class="field small">
                 <label for="cloudStreamId">码流 ID</label>
@@ -196,6 +196,6 @@
         </section>
     </main>
 
-    <script src="app.js?v=20261030-video-diagnostics-1"></script>
+    <script src="../../../thirdparty/web/app.js?v=20270102-shared-preview"></script>
 </body>
 </html>

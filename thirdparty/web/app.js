@@ -4,6 +4,8 @@
     const BROWSER_TEST_PAGE_VERSION = "2026-10-30-video-diagnostics-1";
     const VIDEO_STATS_INTERVAL_MS = 500;
     const VIDEO_STATS_LOG_MAX_LINES = 240;
+    // 两个页面入口都从当前脚本所在目录加载关键帧 worker。
+    const KEYFRAME_WORKER_URL = new URL("keyframe-worker.js", document.currentScript.src);
 
     const els = {
         wsUrl: document.getElementById("wsUrl"),
@@ -538,7 +540,7 @@
 
         try {
             channel = new MessageChannel();
-            keyFrameWorker = new Worker("keyframe-worker.js");
+            keyFrameWorker = new Worker(KEYFRAME_WORKER_URL);
             keyFramePort = channel.port1;
             keyFramePort.onmessage = handleKeyFrameWorkerMessage;
             keyFramePort.start();
@@ -1138,6 +1140,23 @@
             }
         };
     }
+
+    /** @brief 将预览目标绑定到当前管理接口所连接的设备。 */
+    document.addEventListener("ipcam-management-device", (event) => {
+        const { deviceId, streamId } = event.detail;
+        if (els.cloudDeviceId.value !== deviceId || els.cloudStreamId.value !== streamId) {
+            // 设备或码流变更时，先回收旧的预览会话。
+            closeCloudSession();
+        }
+        els.cloudDeviceId.value = deviceId;
+        els.cloudDeviceId.readOnly = true;
+        els.cloudStreamId.value = streamId;
+        els.cloudStreamId.readOnly = true;
+        if (!pc) {
+            els.receiveVideo.checked = Boolean(streamId);
+        }
+        updateButtons();
+    });
 
     els.wsConnectBtn.onclick = connectWebSocket;
     els.wsCloseBtn.onclick = () => {

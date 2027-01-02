@@ -68,6 +68,12 @@ void ipcam_handle_output_network_feedback(const MediaOutputNetFeedbackInfo *feed
 int process_ipcam_control_and_stats(IpCam *ctx, IpCamRunResources *res);
 int refresh_capture_source_stats(IpCam *ctx, IpCamRunResources *res, int force_refresh);
 
+/** @brief 在初始化、控制循环推进和停止时发布帧率快照。 */
+void ipcam_publish_fps_status(IpCam *ctx, int ready, int switching);
+
+/** @brief 获取控制循环最近发布的帧率策略副本，供调试输出使用。 */
+MediaLightFpsState ipcam_get_light_fps_snapshot(IpCam *ctx);
+
 #ifdef __cplusplus
 }
 #endif

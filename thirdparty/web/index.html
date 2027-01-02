@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RK-IPC 设备管理</title>
+    <link rel="stylesheet" href="style.css?v=20270102-device-management">
+</head>
+<body>
+    <main class="page">
+        <section class="toolbar">
+            <div class="field">
+                <label for="wsUrl">云端 WebSocket 地址</label>
+                <input id="wsUrl" type="text" placeholder="ws://SIGNALING_HOST:8765/browser" spellcheck="false">
+            </div>
+            <button id="wsConnectBtn" type="button">连接 WS</button>
+            <button id="wsCloseBtn" type="button" disabled>断开</button>
+        </section>
+
+        <section class="toolbar toolbar-options">
+            <div class="field small">
+                <label for="cloudDeviceId">设备 ID</label>
+                <input id="cloudDeviceId" type="text" placeholder="DEVICE_ID" spellcheck="false">
+            </div>
+            <div class="field small">
+                <label for="cloudStreamId">码流 ID</label>
+                <input id="cloudStreamId" type="text" value="main" spellcheck="false">
+            </div>
+            <div class="field">
+                <label for="cloudToken">浏览器测试 Token（仅运行时输入）</label>
+                <input id="cloudToken" type="password" autocomplete="off" spellcheck="false">
+            </div>
+        </section>
+        <section class="toolbar toolbar-options">
+            <div class="field">
+                <label for="stunHost">STUN 主机（可留空）</label>
+                <input id="stunHost" type="text" value="" spellcheck="false">
+            </div>
+            <div class="field small">
+                <label for="stunPort">STUN 端口</label>
+                <input id="stunPort" type="number" value="3478" min="1" max="65535">
+            </div>
+            <div class="field">
+                <label for="turnHost">TURN 主机（可留空）</label>
+                <input id="turnHost" type="text" value="" spellcheck="false">
+            </div>
+            <div class="field small">
+                <label for="turnPort">TURN 端口</label>
+                <input id="turnPort" type="number" value="3478" min="1" max="65535">
+            </div>
+            <div class="field small">
+                <label for="turnUser">TURN 用户</label>
+                <input id="turnUser" type="text" value="" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field small">
+                <label for="turnPassword">TURN 密码</label>
+                <input id="turnPassword" type="password" value="" autocomplete="off" spellcheck="false">
+            </div>
+            <label class="check-field" for="relayOnly">
+                <input id="relayOnly" type="checkbox">
+                <span>只用中继</span>
+            </label>
+        </section>
+
+        <section class="status-grid">
+            <div class="status-item">
+                <span>WebSocket</span>
+                <strong id="wsState">closed</strong>
+            </div>
+            <div class="status-item">
+                <span>PeerConnection</span>
+                <strong id="pcState">new</strong>
+            </div>
+            <div class="status-item">
+                <span>ICE</span>
+                <strong id="iceState">new</strong>
+            </div>
+            <div class="status-item">
+                <span>实际 ICE 路径</span>
+                <strong id="icePath">-</strong>
+            </div>
+            <div class="status-item">
+                <span>Gathering</span>
+                <strong id="gatheringState">new</strong>
+            </div>
+            <div class="status-item">
+                <span>DataChannel</span>
+                <strong id="dcState">closed</strong>
+            </div>
+        </section>
+
+        <section class="actions">
+            <label class="check-field" for="receiveVideo">
+                <input id="receiveVideo" type="checkbox">
+                <span>接收视频</span>
+            </label>
+            <label class="check-field" for="sendMicrophone">
+                <input id="sendMicrophone" type="checkbox">
+                <span>发送麦克风</span>
+            </label>
+            <label class="check-field" for="browserAudio3A" title="创建 Offer 时显式启用或关闭浏览器麦克风的 AEC、NS 和 AGC">
+                <input id="browserAudio3A" type="checkbox" checked>
+                <span>浏览器3A（AEC/NS/AGC）</span>
+            </label>
+            <button id="startBtn" type="button" disabled>创建 Offer</button>
+            <button id="pingBtn" type="button" disabled>发送 Ping</button>
+            <button id="statusBtn" type="button" disabled>查询状态</button>
+            <button id="resetBtn" type="button">重置 Peer</button>
+        </section>
+
+        <!-- 管理接口通过板端 HTTP 读取状态，预览仍复用本页 WebRTC 会话。 -->
+        <section class="panel device-management" aria-labelledby="deviceManagementTitle">
+            <div class="panel-head">
+                <h2 id="deviceManagementTitle">设备管理</h2>
+                <span id="deviceStatus" role="status">输入管理令牌后读取设备状态</span>
+            </div>
+            <form id="deviceLogin" class="device-management-form">
+                <div class="field">
+                    <label for="deviceToken">设备管理令牌</label>
+                    <input id="deviceToken" type="password" autocomplete="off" spellcheck="false" required>
+                </div>
+                <button id="deviceConnect" type="submit">读取设备</button>
+            </form>
+            <div class="diagnostic-grid" aria-label="主采集帧率状态">
+                <div><span>帧率模式</span><strong id="deviceFpsMode">–</strong></div>
+                <div><span>目标帧率</span><strong id="deviceFpsTarget">–</strong></div>
+                <div><span>当前档位</span><strong id="deviceFpsCurrent">–</strong></div>
+                <div><span>实测采集帧率</span><strong id="deviceFpsMeasured">–</strong></div>
+            </div>
+            <form id="deviceFpsForm" class="device-management-form">
+                <div class="field">
+                    <label for="deviceFpsChoice">主采集帧率</label>
+                    <select id="deviceFpsChoice" disabled>
+                        <option value="auto">自动</option>
+                        <option value="15">15 FPS</option>
+                        <option value="30">30 FPS</option>
+                        <option value="60">60 FPS</option>
+                    </select>
+                </div>
+                <button id="deviceFpsApply" type="submit" disabled>应用帧率</button>
+            </form>
+            <p id="deviceFpsFeedback" role="status"></p>
+        </section>
+
+        <section class="content">
+            <div class="panel">
+                <div class="panel-head">
+                    <h2>视频预览</h2>
+                    <span id="videoHint">等待远端 Track</span>
+                </div>
+                <video id="remoteVideo" autoplay playsinline controls></video>
+                <div class="keyframe-test">
+                    <button id="requestKeyFrameBtn" type="button" disabled>发送 PLI/FIR</button>
+                    <div class="keyframe-metrics">
+                        <div>
+                            <span>请求状态</span>
+                            <strong id="keyFrameRequestState">等待视频</strong>
+                        </div>
+                        <div>
+                            <span>关键帧到达</span>
+                            <strong id="keyFrameArrivalLatency">-</strong>
+                        </div>
+                        <div>
+                            <span>画面恢复</span>
+                            <strong id="keyFrameRenderLatency">-</strong>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="panel">
+                <div class="panel-head">
+                    <h2>IPC 消息</h2>
+                    <button id="clearIpcBtn" type="button">清空</button>
+                </div>
+                <div class="send-row">
+                    <input id="ipcInput" type="text" value='{"cmd":"ping"}' spellcheck="false" disabled>
+                    <button id="sendIpcBtn" type="button" disabled>发送</button>
+                </div>
+                <pre id="ipcLog"></pre>
+            </div>
+        </section>
+
+        <section class="sdp-grid">
+            <div class="panel">
+                <div class="panel-head">
+                    <h2>本地 SDP</h2>
+                    <span id="localSdpType">-</span>
+                </div>
+                <pre id="localSdp"></pre>
+            </div>
+            <div class="panel">
+                <div class="panel-head">
+                    <h2>远端 SDP</h2>
+                    <span id="remoteSdpType">-</span>
+                </div>
+                <pre id="remoteSdp"></pre>
+            </div>
+        </section>
+
+        <section class="panel">
+            <div class="panel-head">
+                <h2>白板卡顿专项统计</h2>
+                <div class="panel-actions">
+                    <button id="whiteboardRemoveBtn" type="button" disabled>标记：拿走白板</button>
+                    <button id="whiteboardReturnBtn" type="button" disabled>标记：放回白板</button>
+                    <button id="exportStatsBtn" type="button" disabled>导出 CSV</button>
+                    <button id="clearStatsBtn" type="button">清空</button>
+                </div>
+            </div>
+            <div class="diagnostic-grid">
+                <div><span>接收码率</span><strong id="statsBitrate">-</strong></div>
+                <div><span>接收包/丢包</span><strong id="statsPackets">-</strong></div>
+                <div><span>接收/解码帧率</span><strong id="statsFrames">-</strong></div>
+                <div><span>Freeze</span><strong id="statsFreeze">-</strong></div>
+                <div><span>Jitter</span><strong id="statsJitter">-</strong></div>
+                <div><span>RTT</span><strong id="statsRtt">-</strong></div>
+                <div><span>关键帧</span><strong id="statsKeyFrames">-</strong></div>
+                <div><span>ICE路径</span><strong id="statsIcePath">-</strong></div>
+            </div>
+            <pre id="statsLog"></pre>
+        </section>
+
+        <section class="panel">
+            <div class="panel-head">
+                <h2>运行日志</h2>
+                <button id="clearLogBtn" type="button">清空</button>
+            </div>
+            <pre id="eventLog"></pre>
+        </section>
+    </main>
+
+    <script src="app.js?v=20270102-device-management"></script>
+    <script src="device-management.js?v=20270102-device-management"></script>
+</body>
+</html>
