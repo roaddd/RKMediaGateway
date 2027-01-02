@@ -1137,39 +1137,45 @@ static ImageNv12 get_image_source(const MediaFrame *frame)
 }
 
 /**
- * @brief 处理单帧 OSD 和抓图，再进行编码与分发。
- * @param[in,out] ctx 网关上下文。
- * @param[in,out] state 编码运行状态。
- * @param[in] frame 采集帧。
- * @param[in] stream_idx 码流索引。
- * @return 流水线处理结果。
+ * @brief 处理一路码流的一帧视频，完成 OSD、按需抓图、MPP 编码和输出分发。
+ *
+ * 由该路视频编码线程调用。帧开始时固定 OSD 配置和抓图请求，再选择原始输入
+ * 或 RGA 合成缓冲。抓图只在本线程复制 NV12，JPEG 编码和写文件由独立线程完成。
+ *
+ * @param[in,out] ctx 网关上下文，包含编码器、图像处理、输出通道和统计状态。
+ * @param[in,out] state 各路的 DMA-BUF 路径日志及连续编码失败状态。
+ * @param[in] frame 采集帧。调用方持有其缓冲引用，返回后由调用方释放。
+ * @param[in] stream_idx 目标码流索引，须对应已配置的码流。
+ * @return 0 表示已处理、跳过或丢弃本帧，编码线程可继续。-1 表示流水线错误。
  */
 int ipcam_process_stream(IpCam *ctx,
                                  IpCamRunState *state,
                                  const MediaFrame *frame,
                                  int stream_idx)
 {
-    const uint8_t *encode_input = NULL;
-    size_t encode_input_len = 0;
-    uint8_t *encoded_data = NULL;
-    size_t encoded_size = 0;
-    int is_key_frame = 0;
-    uint64_t encode_start_ts_us = 0;
-    uint64_t encode_done_ts_us = 0;
-    MppEncoderTiming encoder_timing = {0};
-    const MppEncoderInputFrame *encoder_input = &ctx->video.streams[stream_idx].encoder.input;
-    ImageFramePlan image_plan = {0};
-    ImageNv12 source = {.fd = -1};
-    ImageNv12 processed = {.fd = -1};
-    const ImageNv12 *composed = NULL;
-    int encode_ret = 0;
+    const uint8_t *encode_input = NULL;      /* OSD 关闭时的输入地址，指向采集帧或缩放缓存。 */
+    size_t encode_input_len = 0;             /* encode_input 的有效字节数。 */
+    uint8_t *encoded_data = NULL;            /* 由 MPP 编码模块持有的码流数据，入队时复制。 */
+    size_t encoded_size = 0;                 /* 本帧编码输出的字节数。 */
+    int is_key_frame = 0;                    /* MPP 输出的关键帧标记，随视频包分发。 */
+    uint64_t encode_start_ts_us = 0;         /* 编码开始时间戳，单位微秒。 */
+    uint64_t encode_done_ts_us = 0;          /* 编码结束时间戳，单位微秒。 */
+    MppEncoderTiming encoder_timing = {0};   /* MPP 导入、送帧、取包等阶段的耗时。 */
+    const MppEncoderInputFrame *encoder_input = &ctx->video.streams[stream_idx].encoder.input; /* 目标可见尺寸及 MPP 输入步进。 */
+    ImageFramePlan image_plan = {0};         /* 本帧固定的 OSD 配置、版本和抓图请求编号。 */
+    ImageNv12 source = {.fd = -1};           /* 提供给 RGA 的原始采集帧视图。 */
+    ImageNv12 processed = {.fd = -1};        /* 本帧供抓图读取的 NV12 视图，开启 OSD 时承接 RGA 输出。 */
+    const ImageNv12 *composed = NULL;        /* 非空时 MPP 导入此 RGA 输出，空时走原编码路径。 */
+    int encode_ret = 0;                      /* 编码助手返回值，0 成功，正值可恢复，负值为致命错误。 */
 
     if (!ctx->video.streams[stream_idx].enabled)
         return 0;
 
+    /* 配置和抓图请求在帧边界确定。处理中途提交的更新由后续帧处理。 */
     image_plan = image_process_begin_frame(ctx->image_process, stream_idx);
     if (image_plan.osd.enable)
     {
+        /* 使用采集帧的布局作为 RGA 输入，输出按 MPP 要求的尺寸和步进分配。 */
         source = get_image_source(frame);
         if (image_process_overlay(ctx->image_process, stream_idx, &image_plan, &source,
                                   encoder_input->width, encoder_input->height,
@@ -1183,6 +1189,7 @@ int ipcam_process_stream(IpCam *ctx,
         }
         composed = &processed;
     }
+    /* OSD 关闭时沿用原输入准备流程。MPP 随后决定采集 DMA-BUF 能否直通。 */
     else if (ensure_stream_input(ctx, state, stream_idx, frame, &encode_input, &encode_input_len) != 0)
     {
         LOG_ERROR("ipcam_process_stream failed: ensure input stream=%d frame=%" PRIu64,
@@ -1191,6 +1198,7 @@ int ipcam_process_stream(IpCam *ctx,
         return -1;
     }
 
+    /* OSD 关闭时可以在送 MPP 前供帧。采集帧沿用驱动布局，缩放缓存使用紧凑 NV12。 */
     if (image_plan.snapshot_id)
     {
         if (!composed)
@@ -1205,6 +1213,7 @@ int ipcam_process_stream(IpCam *ctx,
         }
     }
 
+    /* 两条输入路径共用一次 MPP 编码，输出包再由录像和各网络通道使用。 */
     encode_ret = encode_stream_frame(ctx,
                                      state,
                                      stream_idx,
@@ -1220,11 +1229,12 @@ int ipcam_process_stream(IpCam *ctx,
                                      &encoder_timing);
     if (composed)
     {
-        /* MPP 成功导入并编码后，确认 OSD 版本并允许抓图读取同一份合成结果。 */
+        /* MPP 产出编码包后才确认 OSD 生效。抓图与视频共用合成帧，失败时结束抓图请求。 */
         image_process_finish_osd(ctx->image_process, stream_idx, &image_plan, encode_ret);
         image_process_offer_snapshot(ctx->image_process, stream_idx, &image_plan,
                                      encode_ret == 0 ? composed : NULL, frame->frame_id);
     }
+    /* 先记录本次编码结果和耗时，失败的编码调用也纳入统计。 */
     if (record_video_pipeline_encode_stats(ctx,
                                            stream_idx,
                                            encode_ret == 0 ? MEDIA_OK : MEDIA_ERR,
@@ -1241,6 +1251,7 @@ int ipcam_process_stream(IpCam *ctx,
                   stream_idx,
                   frame ? frame->frame_id : 0,
                   encode_ret);
+        /* 单帧失败时继续处理下一帧。编码器无法恢复时交给流水线处理。 */
         return (encode_ret < 0) ? -1 : 0;
     }
 
@@ -1252,6 +1263,7 @@ int ipcam_process_stream(IpCam *ctx,
         return 0;
     }
 
+    /* 分发编码包时会更新共享的帧数和字节数，与下面的延迟采样一起持锁更新。 */
     pthread_mutex_lock(&ctx->metrics.lock);
     if (enqueue_stream_packet(ctx,
                               stream_idx,
@@ -1271,7 +1283,7 @@ int ipcam_process_stream(IpCam *ctx,
         return -1;
     }
 
-    /*  */
+    /* 依据配置的采样间隔记录从采集、编码到输出入队的延迟。 */
     record_stream_benchmark(ctx, stream_idx, frame, encode_start_ts_us, encode_done_ts_us, &encoder_timing);
     pthread_mutex_unlock(&ctx->metrics.lock);
     return 0;

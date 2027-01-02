@@ -1910,7 +1910,7 @@ static int ipcam_shell_set_osd(void *user_data, const char *input, char *output)
 }
 
 /**
- * @brief 查询某路 OSD 的生效配置与处理状态。
+ * @brief 按运行状态和显示配置分段输出指定码流的 OSD 信息。
  * @param[in] user_data 网关上下文。
  * @param[in] input 码流名称。
  * @param[out] output 调试命令回复。
@@ -1920,6 +1920,7 @@ static int ipcam_shell_get_osd(void *user_data, const char *input, char *output)
 {
     IpCam *ctx = user_data;
     ImageOsdStatus status = {0};
+    const char *backend_note = "未知后端状态";
     size_t offset = 0;
     int stream = image_command_stream(ctx, &input, 0);
     MediaResult result = stream < 0 ? (MediaResult)stream : MEDIA_OK;
@@ -1933,15 +1934,44 @@ static int ipcam_shell_get_osd(void *user_data, const char *input, char *output)
         debug_command_reply_append(output, &offset, "result=error ret=%d\n", result);
         return result;
     }
+    /* 将后端状态码解释为当前处理结果，区分合成失败与编码失败。 */
+    if (strcmp(status.backend, "off") == 0)
+        backend_note = "OSD 已关闭";
+    else if (strcmp(status.backend, "rga") == 0)
+        backend_note = "RGA 硬件叠加已生效";
+    else if (strcmp(status.backend, "rga_error") == 0)
+        backend_note = "RGA 合成失败";
+    else if (strcmp(status.backend, "mpp_error") == 0)
+        backend_note = "MPP 编码失败";
+
+    ipcam_debug_append_section(output, &offset, IPCAM_DEBUG_COLOR_CYAN, "OSD_STATUS");
     debug_command_reply_append(output, &offset,
-                               "stream=%s backend=%s applied_version=%" PRIu64
-                               " pending_version=%" PRIu64 " failed_version=%" PRIu64 "\n"
-                               "enable=%d time_enable=%d x=%d y=%d scale=%d background=%d text=%s\n",
-                               ctx->config.video.streams[stream].name, status.backend,
-                               status.applied_version, status.pending_version, status.failed_version,
-                               status.config.enable, status.config.time_enable, status.config.x,
-                               status.config.y, status.config.scale, status.config.background,
-                               status.config.text);
+                               "  %-15s = %-10s  # 码流名称\n"
+                               "  %-15s = %-10s  # %s\n"
+                               "  %-15s = %-10" PRIu64 "  # 已生效的配置版本\n"
+                               "  %-15s = %-10" PRIu64 "  # 待生效的版本，0 表示无\n"
+                               "  %-15s = %-10" PRIu64 "  # 最近记录的失败版本，0 表示无\n",
+                               "stream", ctx->config.video.streams[stream].name,
+                               "backend", status.backend, backend_note,
+                               "applied_version", status.applied_version,
+                               "pending_version", status.pending_version,
+                               "failed_version", status.failed_version);
+    ipcam_debug_append_section(output, &offset, IPCAM_DEBUG_COLOR_GREEN, "OSD_CONFIG");
+    debug_command_reply_append(output, &offset,
+                               "  %-15s = %-10d  # OSD 开关，0 关闭，1 开启\n"
+                               "  %-15s = %-10d  # 时间显示，0 隐藏，1 显示\n"
+                               "  %-15s = %-10d  # 文字起点横坐标，单位像素\n"
+                               "  %-15s = %-10d  # 文字起点纵坐标，单位像素\n"
+                               "  %-15s = %-10d  # 字体放大倍数\n"
+                               "  %-15s = %-10d  # 背景样式，0 透明，1 黑底\n"
+                               "  %-15s = %-10s  # 静态文字\n",
+                               "enable", status.config.enable,
+                               "time_enable", status.config.time_enable,
+                               "x", status.config.x,
+                               "y", status.config.y,
+                               "scale", status.config.scale,
+                               "background", status.config.background,
+                               "text", status.config.text[0] ? status.config.text : "(empty)");
     return MEDIA_OK;
 }
 

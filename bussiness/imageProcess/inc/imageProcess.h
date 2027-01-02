@@ -47,7 +47,9 @@ typedef struct {
     uint64_t applied_version; /**< 已生效的配置版本号。 */
     uint64_t pending_version; /**< 待处理的配置版本号，0 表示没有待处理的更新。 */
     uint64_t failed_version;  /**< 最近一次记录的失败版本号，0 表示当前无失败记录。 */
-    const char *backend;      /**< 后端状态字符串，指向静态字符串，由模块管理。 */
+    const char *backend;      /**< OSD 后端状态，指向静态字符串，由模块管理。
+                               * off 表示关闭，rga 表示硬件叠加已生效。
+                               * rga_error 表示 RGA 合成失败，mpp_error 表示 MPP 编码失败。 */
 } ImageOsdStatus;
 
 /** @brief 编码线程在帧边界获取的本帧处理计划。 */

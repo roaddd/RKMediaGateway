@@ -799,23 +799,30 @@ static int video_worker_record_busy_overwrites(IpCam *ctx,
 }
 
 /**
- * @description: 处理帧源 eventfd，取得最新视频帧并完成本轮编码。
+ * @brief 响应帧源通知，取出最新视频帧并交给当前码流处理。
  *
- * 主要流程：清空帧事件、取得最新帧、尽早释放帧源槽位、处理最新控制命令，
- * 最后调用当前视频流的编码与分发流程。
+ * 视频编码线程在帧源 eventfd 可读时调用。取得采集缓冲的独立引用后，
+ * 提前释放帧源槽位，再处理待执行的控制命令与帧率门控。通过门控的帧交给
+ * ipcam_process_stream()，同时采样处理期间帧源中被覆盖的旧帧数量。
+ *
+ * @param[in,out] pipeline 流水线上下文，提供网关配置、运行状态及编码统计。
+ * @param[in,out] worker 当前码流的编码线程，持有帧率门控和运行标志。
+ * @param[in,out] source 向当前码流提供最新采集帧的帧源。
+ * @param[in] stream_idx 已配置的目标码流索引。
+ * @return 0 表示本次事件已处理或已跳过。-1 表示错误，由上层标记流水线失败。
  */
 static int video_worker_handle_frame_event(IpCamPipeline *pipeline,
                                            VideoEncodeWorker *worker,
                                            MediaFrameSource *source,
                                            int stream_idx)
 {
-    MediaFrame frame = {0};
-    MediaFrameSourceStats source_stats_before = {0};
-    MediaFrameSourceStats source_stats_after = {0};
-    MediaResult gate_ret = MEDIA_OK;
-    int frame_accepted = 0;
-    int source_slot = -1;
-    int ret = 0;
+    MediaFrame frame = {0};                        /* 本线程持有的一帧采集缓冲引用。 */
+    MediaFrameSourceStats source_stats_before = {0}; /* 进入单帧处理前的帧源累计统计。 */
+    MediaFrameSourceStats source_stats_after = {0};  /* 完成单帧处理后的帧源累计统计。 */
+    MediaResult gate_ret = MEDIA_OK;               /* 帧率门控调用是否成功。 */
+    int frame_accepted = 0;                        /* 门控成功时给出的本帧是否应编码。 */
+    int source_slot = -1;                          /* 取帧时占用的帧源槽位，-1 表示未占用。 */
+    int ret = 0;                                   /* 依次保存清通知、取帧和单帧处理的返回值。 */
 
     if (!pipeline || !pipeline->ctx || !worker || !source ||
         stream_idx < 0 || stream_idx >= IPCAM_MAX_STREAMS)
@@ -829,7 +836,7 @@ static int video_worker_handle_frame_event(IpCamPipeline *pipeline,
         return -1;
     }
 
-    /* eventfd 只表示帧源状态发生变化，实际视频帧仍保存在 MediaFrameSource 中。 */
+    /* eventfd 传递通知，可能合并多次变化。排空通知后，再从帧源读取实际帧。 */
     ret = media_frame_source_drain_event(source);
     if (ret != 0)
     {
@@ -842,6 +849,7 @@ static int video_worker_handle_frame_event(IpCamPipeline *pipeline,
     if (!ipcam_is_running(pipeline->ctx) || !video_worker_is_running(worker))
         return 0;
 
+    /* 帧源只交付最新一帧。返回 0 表示通知处理后当前已无可消费的新帧。 */
     ret = media_frame_source_try_acquire_latest(source, &frame, &source_slot);
     if (ret < 0)
     {
@@ -854,6 +862,7 @@ static int video_worker_handle_frame_event(IpCamPipeline *pipeline,
     if (ret == 0)
         return 0;
 
+    /* 取得帧就计入 acquired，后续门控主动丢弃的帧单独计数。 */
     if (video_worker_record_acquire(pipeline->ctx, stream_idx) != MEDIA_OK)
     {
         LOG_ERROR("video_worker_handle_frame_event failed: record acquire stream=%d source=%d",
@@ -864,12 +873,16 @@ static int video_worker_handle_frame_event(IpCamPipeline *pipeline,
         return -1;
     }
 
-    /* frame 已持有 buffer 引用，可先释放 ring slot，避免编码期间占用帧源槽位。 */
+    /*
+     * release 归还帧源槽位及其持有的引用，采集线程可继续发布新帧。
+     * 局部 frame 仍单独持有同一 V4L2 缓冲，后续编码和抓图可以继续读取。
+     */
     media_frame_source_release(source, source_slot);
     source_slot = -1;
 
-    /* 处理等待帧期间新到达的命令，确保新配置在当前帧编码前生效。 */
+    /* 先处理等待新帧期间排队的控制命令，再用当前参数决定本帧是否编码。 */
     video_worker_process_commands(pipeline, stream_idx);
+    /* 如果处理命令期间收到停机请求，归还当前帧并结束本次处理。 */
     if (!ipcam_is_running(pipeline->ctx) || !video_worker_is_running(worker))
     {
         media_frame_reset(&frame);
@@ -877,8 +890,8 @@ static int video_worker_handle_frame_event(IpCamPipeline *pipeline,
     }
 
     /*
-     * Sensor按照所有码流中的最高帧率采集；每个worker在进入MPP前独立门控。
-     * 被门控丢弃的帧仍需释放MediaFrame引用，但不会占用硬件编码资源。
+     * 每路按输入帧率和目标输出帧率决定是否保留本帧。
+     * gate_ret 表示门控是否正常运行，frame_accepted 表示运行成功后是否选中本帧。
      */
     gate_ret = video_frame_rate_gate_accept(&worker->frame_rate_gate,
                                             &frame_accepted);
@@ -894,6 +907,7 @@ static int video_worker_handle_frame_event(IpCamPipeline *pipeline,
     }
     if (!frame_accepted)
     {
+        /* 主动跳过的帧只更新门控丢帧计数，然后释放采集缓冲引用。 */
         if (video_worker_record_frame_rate_gate_drop(pipeline->ctx,
                                                      stream_idx) != MEDIA_OK)
         {
@@ -906,6 +920,7 @@ static int video_worker_handle_frame_event(IpCamPipeline *pipeline,
         return 0;
     }
 
+    /* 先读帧源累计覆盖数，作为本线程忙于处理这帧之前的基线。 */
     if (media_frame_source_get_stats(source, &source_stats_before) != MEDIA_OK)
     {
         LOG_ERROR("video_worker_handle_frame_event failed: get pre-encode stats stream=%d source=%d",
@@ -915,7 +930,9 @@ static int video_worker_handle_frame_event(IpCamPipeline *pipeline,
         return -1;
     }
 
+    /* 单帧处理涵盖 OSD、按需抓图供帧、MPP 编码以及输出分发。 */
     ret = ipcam_process_stream(pipeline->ctx, &pipeline->state, &frame, stream_idx);
+    /* 处理返回后再次读累计数，记录这段时间内被新帧覆盖的旧帧数。 */
     if (media_frame_source_get_stats(source, &source_stats_after) != MEDIA_OK)
     {
         LOG_ERROR("video_worker_handle_frame_event failed: get post-encode stats stream=%d source=%d",
@@ -945,6 +962,7 @@ static int video_worker_handle_frame_event(IpCamPipeline *pipeline,
         return -1;
     }
 
+    /* 本帧已用完，释放局部引用。V4L2 缓冲在最后一份引用释放后才可重新入队。 */
     media_frame_reset(&frame);
     return 0;
 }

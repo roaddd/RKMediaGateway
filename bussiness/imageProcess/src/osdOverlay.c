@@ -114,16 +114,17 @@ static const uint8_t glyphs[95][7] = {
  */
 static void draw_line(ImageOsdPatch *patch, const char *text, int x, int y, int scale)
 {
-    int row = 0;
-    int col = 0;
-    int repeat = 0;
-    unsigned char ch = 0;
-    const uint8_t *glyph = NULL;
-    uint8_t *pixel = NULL;
+    int row = 0;                 /* 5×7 字形内的笔画行索引。 */
+    int col = 0;                 /* 当前笔画行中的列索引。 */
+    int repeat = 0;              /* 当前笔画行扩展后的输出行偏移。 */
+    unsigned char ch = 0;        /* 当前字符，用于索引 ASCII 字形表。 */
+    const uint8_t *glyph = NULL; /* 当前字符的 7 行笔画位掩码。 */
+    uint8_t *pixel = NULL;       /* 当前笔画像素在目标位图内的起点。 */
 
     for (; *text; ++text, x += 8 * scale)
     {
         ch = (unsigned char)*text;
+        /* 保留空格的空白字格，其余缺失或越界的字符显示为问号。 */
         glyph = ch >= ' ' && ch <= '~' ? glyphs[ch - ' '] : glyphs['?' - ' '];
         if (ch != ' ' && !(glyph[0] | glyph[1] | glyph[2] | glyph[3] |
                            glyph[4] | glyph[5] | glyph[6]))
@@ -134,6 +135,7 @@ static void draw_line(ImageOsdPatch *patch, const char *text, int x, int y, int 
             {
                 if (!(glyph[row] & (16 >> col)))
                     continue;
+                /* 在 8×16 字格中把笔画行扩为两行，再按配置倍数放大。 */
                 for (repeat = 0; repeat < 2 * scale; ++repeat)
                 {
                     pixel = patch->pixels + (y + (1 + row * 2) * scale + repeat) * patch->width
@@ -152,28 +154,31 @@ static void draw_line(ImageOsdPatch *patch, const char *text, int x, int y, int 
  */
 void image_osd_render(ImageOsdPatch *patch, const ImageFramePlan *plan)
 {
-    const ImageOsdConfig *config = &plan->osd;
-    time_t second = config->time_enable ? time(NULL) : 0;
-    struct tm local = {0};
-    char timestamp[24] = {0};
-    size_t text_len = strlen(config->text);
-    size_t time_len = 0;
-    int lines = 0;
-    int padding = 2 * config->scale;
-    int text_y = padding;
+    const ImageOsdConfig *config = &plan->osd;            /* 帧开始时确定的配置快照。 */
+    time_t second = config->time_enable ? time(NULL) : 0; /* 时间显示的缓存键，关闭时固定为 0。 */
+    struct tm local = {0};                                /* 拆分成本地年月日、时分秒的时间。 */
+    char timestamp[24] = {0};                             /* 格式化后的时间文本。 */
+    size_t text_len = strlen(config->text);              /* 静态文字的字节数。 */
+    size_t time_len = 0;                                  /* 时间文本的字节数，0 表示无时间行。 */
+    int lines = 0;                                        /* 实际绘制的文本行数。 */
+    int padding = 2 * config->scale;                     /* 文字与位图边缘之间的像素留白。 */
+    int text_y = padding;                                /* 静态文字在位图内的起始行。 */
 
+    /* 开启时间显示时每秒重绘一次。配置版本变化时，同一秒内也要重绘。 */
     if (patch->version == plan->osd_version && patch->second == second)
         return;
     patch->version = plan->osd_version;
     patch->second = second;
     if (config->time_enable && localtime_r(&second, &local))
         time_len = strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S", &local);
+    /* 位图宽度按最长的文本行计算，坐标将留白计入，后续由 RGA 路径裁剪。 */
     lines = (time_len > 0) + (text_len > 0);
     patch->x = config->x - padding;
     patch->y = config->y - padding;
     patch->width = lines ? (int)(text_len > time_len ? text_len : time_len) * 8 * config->scale
                            + 2 * padding : 0;
     patch->height = lines ? (lines * 16 + (lines - 1) * 2) * config->scale + 2 * padding : 0;
+    /* 先填黑底或透明背景。有时间行时，静态文字放在下一行。 */
     memset(patch->pixels, config->background ? 1 : 0, (size_t)patch->width * patch->height);
     if (time_len)
     {

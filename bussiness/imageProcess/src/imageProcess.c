@@ -1,6 +1,11 @@
 /**
  * @file imageProcess.c
  * @brief 协调逐帧 OSD、抓图供帧和 JPEG 工作线程。
+ *
+ * 命令线程提交配置或等待抓图结果。视频编码线程在帧边界取得配置，
+ * 确认 OSD 生效，并按需复制一帧 NV12。JPEG 线程负责编码和写文件。
+ * 共享状态由 ImageProcess.lock 保护，每路 OSD 的位图和 RGA 缓冲由该路
+ * 视频编码线程独占。
  */
 #include "imageProcessInternal.h"
 #include "logger.h"
@@ -18,47 +23,50 @@
 #include <sys/ioctl.h>
 #endif
 
-#define SNAPSHOT_DIR "/tmp/snapshots"
-#define SNAPSHOT_TIMEOUT_SEC 2
+#define SNAPSHOT_DIR "/tmp/snapshots" /**< 未指定文件路径时使用的抓图目录。 */
+#define SNAPSHOT_TIMEOUT_SEC 2        /**< 等候供帧、编码和文件发布共用的时限，单位秒。 */
 
+/** @brief 抓图任务的交接状态，由持有模块锁的线程更新。 */
 typedef enum {
-    SNAPSHOT_WAITING,
-    SNAPSHOT_COPYING,
-    SNAPSHOT_READY,
-    SNAPSHOT_ENCODING,
-    SNAPSHOT_DONE
+    SNAPSHOT_WAITING,  /**< 请求已登记，等待目标码流提供一帧。 */
+    SNAPSHOT_COPYING,  /**< 视频编码线程正在向任务缓冲复制 NV12。 */
+    SNAPSHOT_READY,    /**< NV12 副本就绪，等待 JPEG 线程领取。 */
+    SNAPSHOT_ENCODING, /**< JPEG 线程已领取任务，正在编码或写文件。 */
+    SNAPSHOT_DONE      /**< 成功或失败结果已写入，等待命令线程取走。 */
 } SnapshotState;
 
+/** @brief 单次抓图请求及其独占的帧副本。 */
 typedef struct {
-    uint64_t id;
-    SnapshotState state;
-    int detached;
-    struct timespec deadline;
-    MediaResult status;
-    ImageSnapshotResult result;
-    uint8_t pixels[];
+    uint64_t id;               /**< 模块内递增的请求编号，用于匹配帧计划和抓图任务。 */
+    SnapshotState state;       /**< 当前处理阶段，也用于判断哪个线程正在访问任务。 */
+    int detached;              /**< 调用方已停止等待，当前执行线程完成后负责释放任务。 */
+    struct timespec deadline;  /**< CLOCK_MONOTONIC 上的绝对截止时间。 */
+    MediaResult status;        /**< 供帧、编码或发布阶段得出的抓图结果码。 */
+    ImageSnapshotResult result; /**< 输出路径、图像尺寸、源帧编号和编码统计。 */
+    uint8_t pixels[];          /**< 与任务一起分配的紧凑 NV12 副本，行步进等于可见宽度。 */
 } SnapshotJob;
 
+/** @brief 一路码流的 OSD 配置、硬件资源及抓图任务槽。 */
 typedef struct {
-    ImageOsdConfig desired;
-    uint64_t desired_version;
-    uint64_t next_version;
-    ImageOsdStatus active;
+    ImageOsdConfig desired;   /**< 下一帧应尝试采用的完整配置，用于合并后续命令。 */
+    uint64_t desired_version; /**< desired 对应的版本号，更新失败回退时可回到已有版本。 */
+    uint64_t next_version;    /**< 最近分配的版本号，用于继续递增生成新版本。 */
+    ImageOsdStatus active;    /**< 已生效的配置及最近记录的后端状态。 */
 #ifdef IMAGE_PROCESS_RGA
-    ImageOsdPatch patch;
-    ImageRga *rga;
+    ImageOsdPatch patch;      /**< 按本地时间和配置版本缓存的 OSD 字形位图。 */
+    ImageRga *rga;            /**< 该路编码线程复用的 RGA 合成资源。 */
 #endif
-    SnapshotJob *job;
+    SnapshotJob *job;         /**< 当前抓图任务。同一路只允许一个在途请求。 */
 } ImageStream;
 
 struct ImageProcess {
-    pthread_mutex_t lock;
-    pthread_cond_t changed;
-    pthread_t jpeg_worker;
-    uint64_t next_job;
-    int stopping;
-    int stream_count;
-    ImageStream streams[];
+    pthread_mutex_t lock;   /**< 保护 OSD 配置、抓图状态和停机标志的互斥锁。 */
+    pthread_cond_t changed; /**< 任务就绪、完成或停机时唤醒等待线程。 */
+    pthread_t jpeg_worker;  /**< 各路码流共用的 JPEG 编码和写文件线程。 */
+    uint64_t next_job;       /**< 最近分配的抓图请求编号。 */
+    int stopping;           /**< 非零时停止受理请求并退出工作线程。 */
+    int stream_count;       /**< streams 中的有效元素数量。 */
+    ImageStream streams[];  /**< 实例末尾按码流数量分配的运行状态数组。 */
 };
 
 /**
@@ -68,7 +76,7 @@ struct ImageProcess {
  */
 int image_nv12_valid(const ImageNv12 *frame)
 {
-    size_t rows = 0;
+    size_t rows = 0; /* UV 最后一行相对整帧起点的零基行号。 */
 
     if (!frame || (!frame->data && frame->fd < 0) ||
         frame->width <= 0 || frame->height <= 0 ||
@@ -76,6 +84,7 @@ int image_nv12_valid(const ImageNv12 *frame)
         ((frame->width | frame->height) & 1) ||
         frame->stride < frame->width || frame->storage_height < frame->height)
         return 0;
+    /* Y 平面可能含对齐填充。用 UV 最后一行的可见像素范围检查缓冲容量。 */
     rows = (size_t)frame->storage_height + (size_t)frame->height / 2 - 1;
     return frame->size >= (size_t)frame->width &&
            rows <= (frame->size - (size_t)frame->width) / (size_t)frame->stride;
@@ -91,11 +100,12 @@ int image_nv12_valid(const ImageNv12 *frame)
  */
 int image_dmabuf_sync(int fd, int write_access, int start)
 {
-    struct dma_buf_sync sync = {0};
-    int result = 0;
+    struct dma_buf_sync sync = {0}; /* 请求内核同步时使用的访问方向和阶段。 */
+    int result = 0;                 /* 同步 ioctl 的返回值。 */
 
     sync.flags = (write_access ? DMA_BUF_SYNC_WRITE : DMA_BUF_SYNC_READ) |
                  (start ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END);
+    /* 信号中断或暂时不可用时重试同步请求。 */
     do {
         result = ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
     } while (result != 0 && (errno == EINTR || errno == EAGAIN));
@@ -112,10 +122,11 @@ int image_dmabuf_sync(int fd, int write_access, int start)
  */
 void image_nv12_copy(uint8_t *dst, int stride, int storage_height, const ImageNv12 *src)
 {
-    int row = 0;
-    const uint8_t *src_uv = src->data + (size_t)src->stride * src->storage_height;
-    uint8_t *dst_uv = dst + (size_t)stride * storage_height;
+    int row = 0; /* 当前平面的行索引。 */
+    const uint8_t *src_uv = src->data + (size_t)src->stride * src->storage_height; /* 源 UV 起点。 */
+    uint8_t *dst_uv = dst + (size_t)stride * storage_height;                       /* 目标 UV 起点。 */
 
+    /* 按各自步进定位行，只复制有效像素。UV 为交错色度，一行覆盖两行亮度。 */
     for (row = 0; row < src->height; ++row)
         memcpy(dst + (size_t)row * stride, src->data + (size_t)row * src->stride,
                (size_t)src->width);
@@ -131,7 +142,7 @@ void image_nv12_copy(uint8_t *dst, int stride, int storage_height, const ImageNv
  */
 static int deadline_passed(const struct timespec *deadline)
 {
-    struct timespec now = {0};
+    struct timespec now = {0}; /* 与任务截止时间使用同一单调时钟。 */
 
     clock_gettime(CLOCK_MONOTONIC, &now);
     return now.tv_sec > deadline->tv_sec ||
@@ -149,11 +160,12 @@ static int deadline_passed(const struct timespec *deadline)
 static MediaResult stage_jpeg(const char *path, const uint8_t *jpeg, size_t size,
                               char temporary[IMAGE_SNAPSHOT_PATH_SIZE + 12])
 {
-    int fd = -1;
-    FILE *file = NULL;
-    size_t written = 0;
-    int close_result = 0;
+    int fd = -1;          /* mkstemp 创建的临时文件描述符。 */
+    FILE *file = NULL;    /* 接管 fd 的 stdio 写入流。 */
+    size_t written = 0;   /* fwrite 接收的实际字节数。 */
+    int close_result = 0; /* fclose 的结果，包含刷新 stdio 缓冲时的错误。 */
 
+    /* 临时文件与目标使用同一目录，后续在同一文件系统内发布。 */
     snprintf(temporary, IMAGE_SNAPSHOT_PATH_SIZE + 12, "%s.tmp.XXXXXX", path);
     fd = mkstemp(temporary);
     if (fd < 0)
@@ -185,14 +197,15 @@ static MediaResult stage_jpeg(const char *path, const uint8_t *jpeg, size_t size
  */
 static void encode_snapshot(ImageProcess *image, ImageStream *stream, SnapshotJob *job)
 {
-    ImageNv12 src = {0};
-    struct timespec start = {0};
-    struct timespec done = {0};
-    uint8_t *jpeg = NULL;
-    size_t jpeg_size = 0;
-    char temporary[IMAGE_SNAPSHOT_PATH_SIZE + 12] = {0};
-    MediaResult status = MEDIA_ERR_TIMEOUT;
+    ImageNv12 src = {0};                              /* job->pixels 的只读视图。 */
+    struct timespec start = {0};                      /* JPEG 编码开始时间。 */
+    struct timespec done = {0};                       /* JPEG 编码结束时间，早于文件写入。 */
+    uint8_t *jpeg = NULL;                             /* JPEG 编码器返回的独立缓冲，本函数释放。 */
+    size_t jpeg_size = 0;                             /* 压缩后的 JPEG 字节数。 */
+    char temporary[IMAGE_SNAPSHOT_PATH_SIZE + 12] = {0}; /* 临时路径，空串表示没有文件待清理。 */
+    MediaResult status = MEDIA_ERR_TIMEOUT;           /* 本次编码与发布最终返回的结果码。 */
 
+    /* 供帧时已去掉行尾和高度填充，此处按紧凑 NV12 布局访问任务副本。 */
     src.data = job->pixels;
     src.fd = -1;
     src.width = job->result.width;
@@ -200,6 +213,7 @@ static void encode_snapshot(ImageProcess *image, ImageStream *stream, SnapshotJo
     src.stride = src.width;
     src.storage_height = src.height;
     src.size = (size_t)src.width * src.height * 3 / 2;
+    /* 编码和写临时文件期间不持有模块锁，视频线程仍可取得后续帧计划。 */
     clock_gettime(CLOCK_MONOTONIC, &start);
     if (!deadline_passed(&job->deadline))
         status = image_jpeg_encode(&src, &jpeg, &jpeg_size);
@@ -208,6 +222,7 @@ static void encode_snapshot(ImageProcess *image, ImageStream *stream, SnapshotJo
         status = stage_jpeg(job->result.path, jpeg, jpeg_size, temporary);
     free(jpeg);
 
+    /* 阻止撤销等待与文件发布同时改变任务结果，锁内再次检查停止和超时。 */
     pthread_mutex_lock(&image->lock);
     if (image->stopping || deadline_passed(&job->deadline))
         status = image->stopping ? MEDIA_ERR_STOPPED : MEDIA_ERR_TIMEOUT;
@@ -220,11 +235,13 @@ static void encode_snapshot(ImageProcess *image, ImageStream *stream, SnapshotJo
     }
     if (job->detached)
     {
+        /* 调用已经返回，没有线程再取结果。由 JPEG 线程释放任务槽和副本。 */
         stream->job = NULL;
         free(job);
     }
     else
     {
+        /* 写完结果再发布 DONE，等待方持锁取走结果并释放任务。 */
         job->result.jpeg_size = jpeg_size;
         job->result.encode_us = (uint64_t)((done.tv_sec - start.tv_sec) * 1000000LL +
                                             (done.tv_nsec - start.tv_nsec) / 1000);
@@ -244,17 +261,18 @@ static void encode_snapshot(ImageProcess *image, ImageStream *stream, SnapshotJo
  */
 static void *snapshot_worker(void *argument)
 {
-    ImageProcess *image = argument;
-    ImageStream *stream = NULL;
-    SnapshotJob *job = NULL;
-    SnapshotJob *candidate = NULL;
-    int i = 0;
+    ImageProcess *image = argument; /* 当前 JPEG 线程服务的模块实例。 */
+    ImageStream *stream = NULL;     /* 选中任务所属的码流。 */
+    SnapshotJob *job = NULL;        /* 当前编号最小的就绪任务。 */
+    SnapshotJob *candidate = NULL;  /* 遍历时检查的当前码流任务。 */
+    int i = 0;                     /* 要检查的码流索引。 */
 
     pthread_mutex_lock(&image->lock);
     while (!image->stopping)
     {
         stream = NULL;
         job = NULL;
+        /* 只在已备好帧的任务中按编号选择，等待供帧的码流不占住 JPEG 线程。 */
         for (i = 0; i < image->stream_count; ++i)
         {
             candidate = image->streams[i].job;
@@ -270,6 +288,7 @@ static void *snapshot_worker(void *argument)
             pthread_cond_wait(&image->changed, &image->lock);
             continue;
         }
+        /* 先声明任务由本线程使用，再放锁做耗时的 JPEG 编码和文件写入。 */
         job->state = SNAPSHOT_ENCODING;
         pthread_mutex_unlock(&image->lock);
         encode_snapshot(image, stream, job);
@@ -286,11 +305,11 @@ static void *snapshot_worker(void *argument)
  */
 ImageProcess *image_process_create(int stream_count)
 {
-    ImageProcess *image = NULL;
-    pthread_condattr_t attr = {0};
-    int result = 0;
-    int i = 0;
-    const char *stage = "allocate";
+    ImageProcess *image = NULL;   /* 待创建的模块实例，连同各路状态一次分配。 */
+    pthread_condattr_t attr = {0}; /* 用于将条件变量设为单调时钟的属性。 */
+    int result = 0;                /* 当前 pthread 初始化操作的结果。 */
+    int i = 0;                     /* 设置默认配置时的码流索引。 */
+    const char *stage = "allocate"; /* 日志中标识失败的初始化阶段。 */
 
     if (stream_count <= 0 || (size_t)stream_count > (SIZE_MAX - sizeof(*image)) / sizeof(ImageStream))
     {
@@ -311,6 +330,7 @@ ImageProcess *image_process_create(int stream_count)
     result = pthread_condattr_init(&attr);
     if (result != 0)
         goto destroy_mutex;
+    /* 抓图 TTL 和条件等待使用同一个单调时钟，系统校时不会改变等待时限。 */
     stage = "monotonic_cond";
     result = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
     if (result == 0)
@@ -319,6 +339,7 @@ ImageProcess *image_process_create(int stream_count)
     if (result != 0)
         goto destroy_mutex;
     image->stream_count = stream_count;
+    /* 版本 1 是默认配置，后续命令从该版本递增，初始画面不叠加 OSD。 */
     for (i = 0; i < image->stream_count; ++i)
     {
         image->streams[i].desired = (ImageOsdConfig){0, 1, 16, 16, 1, 1, {0}};
@@ -330,6 +351,7 @@ ImageProcess *image_process_create(int stream_count)
     result = pthread_create(&image->jpeg_worker, NULL, snapshot_worker, image);
     if (result == 0)
         return image;
+    /* 按初始化的逆序回收已创建的同步资源。 */
     pthread_cond_destroy(&image->changed);
 destroy_mutex:
     pthread_mutex_destroy(&image->lock);
@@ -347,6 +369,7 @@ void image_process_stop(ImageProcess *image)
 {
     if (!image)
         return;
+    /* 同一条件变量上可能有 JPEG 线程和抓图调用方在等待，停机时唤醒全部等待者。 */
     pthread_mutex_lock(&image->lock);
     image->stopping = 1;
     pthread_cond_broadcast(&image->changed);
@@ -359,10 +382,11 @@ void image_process_stop(ImageProcess *image)
  */
 void image_process_destroy(ImageProcess *image)
 {
-    int i = 0;
+    int i = 0; /* 待清理的码流索引。 */
 
     if (!image)
         return;
+    /* 调用方已停止视频和命令线程，等待 JPEG 线程退出后再释放帧缓冲。 */
     image_process_stop(image);
     pthread_join(image->jpeg_worker, NULL);
     for (i = 0; i < image->stream_count; ++i)
@@ -389,17 +413,18 @@ void image_process_destroy(ImageProcess *image)
 MediaResult image_process_set_osd(ImageProcess *image, int stream, const ImageOsdConfig *update,
                                  unsigned fields, uint64_t *version)
 {
-    ImageStream *target = NULL;
-    ImageOsdConfig candidate = {0};
-    MediaResult result = MEDIA_OK;
-    const char *end = NULL;
-    size_t i = 0;
+    ImageStream *target = NULL;     /* 需要更新配置的码流状态。 */
+    ImageOsdConfig candidate = {0}; /* 旧配置合并本次字段后的待校验副本。 */
+    MediaResult result = MEDIA_OK;  /* 配置校验和提交的结果。 */
+    const char *end = NULL;         /* 文本缓冲内的结尾空字符位置。 */
+    size_t i = 0;                   /* 检查可打印 ASCII 文本时的字节索引。 */
 
-    if (!image)
+    if (!image) /* todo:增加错误打印，全工程检查 */
         return MEDIA_ERR_NOT_READY;
     if (!update || !version || stream < 0 || stream >= image->stream_count || !fields ||
         (fields & ~((IMAGE_OSD_TEXT << 1) - 1U)))
         return MEDIA_ERR_INVALID_PARAM;
+    /* 只检查本次命令提供的文本，先确认文本在固定缓冲区内结束。 */
     if (fields & IMAGE_OSD_TEXT)
     {
         end = memchr(update->text, '\0', sizeof(update->text));
@@ -432,6 +457,7 @@ MediaResult image_process_set_osd(ImageProcess *image, int stream, const ImageOs
 #endif
     else
     {
+        /* 校验通过后一次性发布待采用配置和版本，生效状态由视频线程更新。 */
         target->desired = candidate;
         target->desired_version = ++target->next_version;
         *version = target->desired_version;
@@ -449,7 +475,7 @@ MediaResult image_process_set_osd(ImageProcess *image, int stream, const ImageOs
  */
 MediaResult image_process_get_osd(ImageProcess *image, int stream, ImageOsdStatus *status)
 {
-    ImageStream *target = NULL;
+    ImageStream *target = NULL; /* 被查询的码流状态。 */
 
     if (!image)
         return MEDIA_ERR_NOT_READY;
@@ -457,6 +483,7 @@ MediaResult image_process_get_osd(ImageProcess *image, int stream, ImageOsdStatu
         return MEDIA_ERR_INVALID_PARAM;
     pthread_mutex_lock(&image->lock);
     target = &image->streams[stream];
+    /* 持锁复制，保证生效配置、后端状态和待处理版本来自同一个观察点。 */
     *status = target->active;
     status->pending_version = target->desired_version != target->active.applied_version
                               ? target->desired_version : 0;
@@ -472,8 +499,8 @@ MediaResult image_process_get_osd(ImageProcess *image, int stream, ImageOsdStatu
  */
 ImageFramePlan image_process_begin_frame(ImageProcess *image, int stream)
 {
-    ImageFramePlan plan = {0};
-    ImageStream *target = NULL;
+    ImageFramePlan plan = {0};  /* 帧开始时一次性取得，后续处理本帧都使用这份快照。 */
+    ImageStream *target = NULL; /* 当前视频编码线程对应的码流。 */
 
     if (!image)
         return plan;
@@ -486,6 +513,7 @@ ImageFramePlan image_process_begin_frame(ImageProcess *image, int stream)
         plan.osd_version = target->desired_version;
         if (target->job && target->job->state == SNAPSHOT_WAITING)
             plan.snapshot_id = target->job->id;
+        /* 关闭 OSD 不依赖 RGA 和 MPP 验证，可在帧边界直接确认版本。 */
         if (!plan.osd.enable && target->active.applied_version != plan.osd_version)
             target->active = (ImageOsdStatus){plan.osd, plan.osd_version, 0, 0, "off"};
     }
@@ -529,16 +557,19 @@ MediaResult image_process_overlay(ImageProcess *image, int stream, const ImageFr
                                  int output_storage_height, ImageNv12 *out)
 {
 #ifdef IMAGE_PROCESS_RGA
-    ImageStream *target = &image->streams[stream];
-    MediaResult result = MEDIA_OK;
-    const char *stage = "layout";
+    ImageStream *target = &image->streams[stream]; /* 当前码流独占的字形缓存和 RGA 资源。 */
+    MediaResult result = MEDIA_OK;                /* 本帧 RGA 合成的结果。 */
+    const char *stage = "layout";                 /* RGA 实现返回的失败阶段，供日志定位。 */
 
+    /* 使用计划里的配置版本渲染位图，无需为同一秒同一版本重复绘制字形。 */
     image_osd_render(&target->patch, plan);
+    /* RGA 完成合成后交出可导入 MPP 的帧视图。硬件处理期间不占共享状态锁。 */
     result = image_rga_overlay(&target->rga, src, width, height, output_stride, output_storage_height,
                                &target->patch, out, &stage);
     if (result != MEDIA_OK)
     {
         pthread_mutex_lock(&image->lock);
+        /* 相同版本连续失败时仅在状态首次变化时打印，避免每帧刷日志。 */
         if (strcmp(target->active.backend, "rga_error") != 0 ||
             target->active.failed_version != plan->osd_version)
             LOG_ERROR("OSD RGA failed stage=%s stream=%d version=%" PRIu64
@@ -573,9 +604,10 @@ MediaResult image_process_overlay(ImageProcess *image, int stream, const ImageFr
 void image_process_finish_osd(ImageProcess *image, int stream, const ImageFramePlan *plan,
                               int encode_result)
 {
-    ImageStream *target = &image->streams[stream];
+    ImageStream *target = &image->streams[stream]; /* 需要确认本帧 OSD 生效状态的码流。 */
 
     pthread_mutex_lock(&image->lock);
+    /* 只有 MPP 已使用合成帧产出编码包，才把本帧配置标为生效。 */
     if (encode_result == 0)
     {
         if (target->active.applied_version != plan->osd_version)
@@ -593,21 +625,22 @@ void image_process_finish_osd(ImageProcess *image, int stream, const ImageFrameP
  * @param[in,out] image 图像处理模块。
  * @param[in] stream 有效码流索引。
  * @param[in] plan 本帧固定的抓图请求编号。
- * @param[in] src 已完成 OSD 处理的可读帧，或者关闭 OSD 时的输入帧。
+ * @param[in] src OSD 处理后的帧或 OSD 关闭时的编码输入帧，传 NULL 时结束请求并报告供帧失败。
  * @param[in] frame_id 采集帧编号。
  */
 void image_process_offer_snapshot(ImageProcess *image, int stream, const ImageFramePlan *plan,
                                   const ImageNv12 *src, uint64_t frame_id)
 {
-    ImageStream *target = NULL;
-    SnapshotJob *job = NULL;
-    MediaResult copy_result = MEDIA_OK;
+    ImageStream *target = NULL;        /* 当前供帧的码流。 */
+    SnapshotJob *job = NULL;           /* 与本帧计划中的 snapshot_id 匹配的请求。 */
+    MediaResult copy_result = MEDIA_OK; /* DMA-BUF 读同步与 NV12 复制阶段的结果。 */
 
     if (!image || !plan->snapshot_id)
         return;
     pthread_mutex_lock(&image->lock);
     target = &image->streams[stream];
     job = target->job;
+    /* 帧处理期间旧请求可能已超时并被替换，凭编号确保本帧只交给原请求。 */
     if (image->stopping || !job || job->id != plan->snapshot_id ||
         job->state != SNAPSHOT_WAITING)
     {
@@ -617,6 +650,7 @@ void image_process_offer_snapshot(ImageProcess *image, int stream, const ImageFr
     if (!image_nv12_valid(src) || !src->data || job->result.width != src->width ||
         job->result.height != src->height)
     {
+        /* 帧不可读或尺寸不匹配时，直接把供帧失败交还给等待方。 */
         LOG_ERROR("snapshot has no usable NV12 stream=%d request=%" PRIu64 " frame=%" PRIu64,
                   stream, job->id, frame_id);
         job->status = MEDIA_ERR;
@@ -625,11 +659,13 @@ void image_process_offer_snapshot(ImageProcess *image, int stream, const ImageFr
         pthread_mutex_unlock(&image->lock);
         return;
     }
+    /* 声明视频线程正在使用任务，再解锁复制整帧。 */
     job->state = SNAPSHOT_COPYING;
     pthread_mutex_unlock(&image->lock);
 
     /* 请求取消会交还调用线程，但复制中的缓冲仍由编码 worker 保持。 */
 #ifdef IMAGE_PROCESS_RGA
+    /* RGA 写过的 DMA-BUF 在 CPU 读前后按需同步缓存。 */
     if (src->sync_cpu_read && image_dmabuf_sync(src->fd, 0, 1) != 0)
         copy_result = MEDIA_ERR;
 #endif
@@ -648,11 +684,13 @@ void image_process_offer_snapshot(ImageProcess *image, int stream, const ImageFr
     pthread_mutex_lock(&image->lock);
     if (job->detached)
     {
+        /* 调用方在复制期间已退出，由供帧线程释放任务。 */
         target->job = NULL;
         free(job);
     }
     else
     {
+        /* 连同源帧编号和版本一起交接，JPEG 线程从 READY 开始使用独占副本。 */
         job->result.frame_id = frame_id;
         job->result.osd_version = plan->osd_version;
         job->status = copy_result;
@@ -673,14 +711,15 @@ void image_process_offer_snapshot(ImageProcess *image, int stream, const ImageFr
 static MediaResult prepare_path(const char *path, const char *name, uint64_t id,
                                 char dest[IMAGE_SNAPSHOT_PATH_SIZE])
 {
-    struct timespec now = {0};
-    struct stat info = {0};
-    const char *part = path;
-    size_t length = 0;
-    int written = 0;
+    struct timespec now = {0}; /* 生成默认文件名所用的墙上时钟时间。 */
+    struct stat info = {0};     /* 用于检查默认抓图目录的文件类型。 */
+    const char *part = path;    /* 显式路径中正在检查的路径段起点。 */
+    size_t length = 0;          /* 当前路径段的字符数。 */
+    int written = 0;           /* snprintf 所需的字符数，用于判断路径是否被截断。 */
 
     if (path && *path)
     {
+        /* 逐段检查显式路径，拒绝单独的 '..' 段。 */
         for (; *part; part += length)
         {
             if (*part == '/')
@@ -696,6 +735,7 @@ static MediaResult prepare_path(const char *path, const char *name, uint64_t id,
     }
     else
     {
+        /* 默认文件名组合码流名、毫秒时间与请求编号，便于区分连续抓图。 */
         if ((mkdir(SNAPSHOT_DIR, 0755) != 0 && errno != EEXIST) ||
             lstat(SNAPSHOT_DIR, &info) != 0 || !S_ISDIR(info.st_mode))
         {
@@ -713,28 +753,33 @@ static MediaResult prepare_path(const char *path, const char *name, uint64_t id,
 
 /**
  * @brief 提交单帧抓图请求并同步等候 JPEG 结果。
+ *
+ * 由命令线程调用。本函数只分配请求、登记目标码流并等待结果。
+ * 视频编码线程提供同一帧的 NV12 副本，JPEG 线程负责编码和文件发布。
+ *
  * @param[in,out] image 图像处理模块。
- * @param[in] stream 码流索引。
- * @param[in] stream_name 码流名。
- * @param[in] path 输出路径，空值使用默认目录。
- * @param[in] width 抓图宽度。
- * @param[in] height 抓图高度。
+ * @param[in] stream 目标码流索引，从 0 开始。
+ * @param[in] stream_name 目标码流名，用于生成默认文件名。
+ * @param[in] path 输出文件路径，为 NULL 或空串时使用默认目录和文件名。
+ * @param[in] width 目标码流可见宽度，单位像素，须为正偶数。
+ * @param[in] height 目标码流可见高度，单位像素，须为正偶数。
  * @param[out] result 成功时返回文件与帧信息。
- * @return 抓图结果。
+ * @return MEDIA_OK 表示文件已发布，否则返回对应错误码。
  */
 MediaResult image_process_snapshot(ImageProcess *image, int stream, const char *stream_name,
                                   const char *path, int width, int height, ImageSnapshotResult *result)
 {
-    ImageStream *target = NULL;
-    SnapshotJob *job = NULL;
-    MediaResult status = MEDIA_OK;
-    int wait_result = 0;
+    ImageStream *target = NULL;    /* 目标码流，其 job 字段是该路唯一的在途请求槽。 */
+    SnapshotJob *job = NULL;        /* 本次请求及同一块内存尾部的 NV12 副本。 */
+    MediaResult status = MEDIA_OK; /* 返回调用方的业务结果码。 */
+    int wait_result = 0;           /* 条件等待的返回值，用于区分唤醒、超时和其它错误。 */
 
     if (!image)
         return MEDIA_ERR_NOT_READY;
     if (!result || !stream_name || stream < 0 || stream >= image->stream_count ||
         width <= 0 || height <= 0 || width > 8192 || height > 8192 || ((width | height) & 1))
         return MEDIA_ERR_INVALID_PARAM;
+    /* 先分配任务与整帧副本，让编码线程在命中请求时可以直接填充缓冲。 */
     job = calloc(1, sizeof(*job) + (size_t)width * height * 3 / 2);
     if (!job)
     {
@@ -743,11 +788,13 @@ MediaResult image_process_snapshot(ImageProcess *image, int stream, const char *
     }
     job->result.width = width;
     job->result.height = height;
+    /* 建立一次绝对截止时间，供帧、编码和发布都使用这同一个时限。 */
     clock_gettime(CLOCK_MONOTONIC, &job->deadline);
     job->deadline.tv_sec += SNAPSHOT_TIMEOUT_SEC;
     pthread_mutex_lock(&image->lock);
     job->id = ++image->next_job;
     pthread_mutex_unlock(&image->lock);
+    /* 在任务对视频线程可见前准备路径，路径检查期间不占模块锁。 */
     status = prepare_path(path, stream_name, job->id, job->result.path);
     if (status != MEDIA_OK)
     {
@@ -757,6 +804,7 @@ MediaResult image_process_snapshot(ImageProcess *image, int stream, const char *
 
     pthread_mutex_lock(&image->lock);
     target = &image->streams[stream];
+    /* 仅当模块运行且目标码流任务槽为空时，登记该路的新请求。 */
     if (image->stopping || target->job)
     {
         status = image->stopping ? MEDIA_ERR_STOPPED : MEDIA_ERR_BUSY;
@@ -764,12 +812,15 @@ MediaResult image_process_snapshot(ImageProcess *image, int stream, const char *
         free(job);
         return status;
     }
+    /* calloc 将状态初始化为 SNAPSHOT_WAITING，视频线程在下一次帧边界发现请求。 */
     target->job = job;
+    /* 条件等待时释放锁供其它线程推进任务，醒来后重新持锁检查自己的任务状态。 */
     while (!image->stopping && job->state != SNAPSHOT_DONE && !wait_result)
         wait_result = pthread_cond_timedwait(&image->changed, &image->lock, &job->deadline);
 
     if (job->state == SNAPSHOT_DONE)
     {
+        /* 完成结果已由供帧或 JPEG 线程写入，此时调用方接管任务回收。 */
         status = job->status;
         *result = job->result;
     }
@@ -777,7 +828,8 @@ MediaResult image_process_snapshot(ImageProcess *image, int stream, const char *
         status = image->stopping ? MEDIA_ERR_STOPPED :
                  (wait_result == ETIMEDOUT ? MEDIA_ERR_TIMEOUT : MEDIA_ERR);
 
-    /* 超时或停机时只解除等待。正在执行复制或编码的线程负责最后释放。 */
+    /* 复制或编码期间仍有线程持有任务，只标记调用方已退出，由使用方回收。
+     * 其余状态下没有线程在锁外访问任务，可以立即清空任务槽并释放副本。 */
     if (job->state == SNAPSHOT_COPYING || job->state == SNAPSHOT_ENCODING)
         job->detached = 1;
     else
